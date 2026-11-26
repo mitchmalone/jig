@@ -95,6 +95,7 @@ Every repo has a single **`verify`** command = typecheck + lint + test (plus pro
 - **Platform-injected variables belong to the platform.** Anything a Vercel Marketplace integration injects (Neon, Blob) and anything Vercel issues itself (`VERCEL_OIDC_TOKEN`) stays out of synced folders. This is the one exception to Infisical as the source.
 - **One sync per Infisical environment per destination.** `prod` syncs to Vercel Production, `dev` to Vercel Preview. Vercel Development gets no sync: local development reads Infisical through direnv. A sync is named `<project>-<surface>-<env>`, after its Infisical environment, so the name stays unique.
 - **Syncs are recorded.** The project `AGENTS.md` lists each sync: name, source folder, destination, environment.
+- The steps (folders, fingerprints, creating and checking a sync, migrating a repo) live in the stamped `docs/SECRETS.md`.
 - Operator credentials (prod DB passwords, deploy tokens, DNS keys) live in the prod environment's `/infra` folder and reach a local machine only through the CLI at time of use — never a `.env.infra.*` file.
 - Local services bind **project-unique ports** (offset the default range per project) so multiple stacks coexist on one machine; record the ports in the project `AGENTS.md`.
 

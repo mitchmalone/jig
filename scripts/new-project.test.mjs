@@ -387,6 +387,16 @@ describe('stamped docs and env', () => {
     assert.match(agents, /^## Secrets$/m)
   })
 
+  it('ships the secrets runbook, with sync names for this project', () => {
+    for (const extra of [PNPM, BUN]) {
+      const runbook = read(stampOk('my-thing', extra), 'docs/SECRETS.md')
+      assert.match(runbook, /`my-thing-api-prod`/)
+      assert.match(runbook, /^## Moving an existing API from `api\.` to `app\.`$/m)
+      // env-check's failure message names this section.
+      assert.match(runbook, /^## 6\. Migrating a repo /m)
+    }
+  })
+
   it('ships the Infisical recipe, not dotenv examples', () => {
     const dir = stampOk('my-thing', PNPM)
     assert.match(read(dir, '.envrc.example'), /infisical export/)

@@ -203,6 +203,7 @@ describe('the command', () => {
     const result = check(dir, [dir])
     assert.equal(result.status, 1)
     assert.match(result.stderr, /apps\/api\/\.env\.local:2 SECRET/)
+    assert.match(result.stderr, /docs\/SECRETS\.md .*\n.*"Migrating a repo"/)
     assert.doesNotMatch(result.stderr + result.stdout, /hunter2/)
   })
 

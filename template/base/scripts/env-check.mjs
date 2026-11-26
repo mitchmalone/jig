@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The env check: no .env file in the working tree holds a value. Values live
 // in Infisical and reach the shell through direnv (see docs/STANDARDS.md,
-// "Environment & Configuration").
+// "Environment & Configuration", and docs/SECRETS.md).
 //
 //   node scripts/env-check.mjs [dir]   # default: the git root
 //
@@ -155,7 +155,8 @@ export function main(argv) {
   console.error(
     [
       'env-check: these .env keys hold values. Move each value to Infisical,',
-      'then delete the file or empty the key:',
+      'then delete the file or empty the key. See docs/SECRETS.md in a',
+      'stamped project, "Migrating a repo" (template/base/docs in the jig):',
       ...problems,
     ].join('\n'),
   )
