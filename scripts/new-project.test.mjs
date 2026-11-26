@@ -395,6 +395,18 @@ describe('stamped docs and env', () => {
   })
 })
 
+describe('env check', () => {
+  const compositions = { pnpm: PNPM, bun: BUN, ...(isMac && { swift: SWIFT }) }
+  for (const [label, extra] of Object.entries(compositions))
+    it(`runs the env check first in a ${label} stamp's verify`, () => {
+      const dir = stampOk('my-thing', extra)
+      const { scripts } = JSON.parse(read(dir, 'package.json'))
+      assert.match(scripts['env:check'], / scripts\/env-check\.mjs$/)
+      assert.match(scripts.verify, /^(pnpm|bun run) env:check && /)
+      assert.match(read(dir, 'scripts/env-check.mjs'), /^#!\/usr\/bin\/env node/)
+    })
+})
+
 describe('session system', () => {
   it('stamps the two session commands and the script they drive', () => {
     const dir = stampOk('my-thing')

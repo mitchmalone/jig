@@ -17,7 +17,7 @@ Compose order: `base` → flavors → layers (later files win). The stamp ends w
 - **Flavors** — `www-next` (static-first marketing site), `api-hono` (+ Zod contracts and db seed packages; with `web-vite`, deploys as one Vercel project via a root `vercel.json`), `web-vite` (product web app), `tui-bun` (Bun toolchain swap for compiled-binary CLIs/TUIs), `desktop-tauri` (Rust standards delta; scaffold the app from upstream), `desktop-swift` (native Apple app: pure SwiftPM packages + XcodeGen-described SwiftUI app, Swift Testing, swift-format).
 - **Layers** — `ci` (GitHub Actions running the same verify gate as the pre-push hook), `public` (LICENSE, CONTRIBUTING, issue templates, gitleaks as a lefthook fragment and its own CI workflow, tag-triggered release fan-out to generated satellite repos). `ci` does not apply to `desktop-swift`.
 - Flags: `--title` (human-facing name for headings and page titles; defaults to the kebab name in Title Case), `--dir`, `--author`, `--bundle-id` (Swift apps), `--board-scope` and `--backlog` (see Sessions), `--no-git`, `--verify` (install + run the gate immediately).
-- Every stamp vendors the standard as `docs/STANDARDS.md`, records the jig commit and its composition in `.jig.json`, and ships an `.envrc.example` with the Infisical + direnv recipe.
+- Every stamp vendors the standard as `docs/STANDARDS.md`, records the jig commit and its composition in `.jig.json`, and ships an `.envrc.example` with the Infisical + direnv recipe. Its `verify` starts with `scripts/env-check.mjs`, which fails when any `.env` file holds a value.
 
 ## Re-stamping
 
@@ -70,7 +70,7 @@ pnpm verify      # + stamp, install and verify the pnpm, Bun and Swift compositi
 - `AGENTS.md` — the canonical coding standards and agent operating rules (self-contained; projects inherit it).
 - `template/` — the files stamped into new projects: a shared base, stack flavors, and optional layers.
 - `scripts/` — the generator that does the stamping, the re-stamp that brings a project to a later jig, their tests, and the smoke-stamp runner.
-- `docs/DECISIONS.md` and `docs/LEARNINGS.md` — this repo's own decisions, and the learnings a contributor needs. Its backlog and learnings live where every project's do. The jig follows its own rules, and reaches the template's session commands and script by symlink (`.claude/skills`, `scripts/session.mjs`) so it runs exactly what it stamps.
+- `docs/DECISIONS.md` and `docs/LEARNINGS.md` — this repo's own decisions, and the learnings a contributor needs. Its backlog and learnings live where every project's do. The jig follows its own rules, and reaches the template's session commands and scripts by symlink (`.claude/skills`, `scripts/session.mjs`, `scripts/env-check.mjs`) so it runs exactly what it stamps.
 
 ## Philosophy
 
