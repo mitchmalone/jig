@@ -25,6 +25,21 @@ Working state lives outside the repo — see the standard for roles and discipli
 | ------- | ------ |
 | …       | …      |
 
+## Domains
+
+<!-- Every host the product answers on and the Vercel project that serves it (see the standard, "Domains"). Delete what doesn't apply. -->
+
+- `example.com` — `www` project (`www.example.com` redirects here)
+- `app.example.com` — app project, API at `/api/*`
+
+## Secrets
+
+<!-- Every Infisical Secret Sync: name, source folder, destination, environment (see the standard, "Environment & Configuration"). -->
+
+- `{{PROJECT_NAME}}-api-prod`: `/api` (prod) → Vercel, app project, Production
+- `{{PROJECT_NAME}}-api-dev`: `/api` (dev) → Vercel, app project, Preview
+- `{{PROJECT_NAME}}-ci-prod`: `/ci` (prod) → GitHub Actions secrets
+
 ## Invariants
 
 <!-- Numbered, non-negotiable, product-specific. Decided once — don't relitigate here; that's DECISIONS.md's job. Exemplars of the right altitude, from a real project:

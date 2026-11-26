@@ -381,6 +381,12 @@ describe('stamped docs and env', () => {
     assert.match(read(dir, 'CONTRIBUTING.md'), /`bun install`/)
   })
 
+  it('gives the project AGENTS.md a place for its domains and syncs', () => {
+    const agents = read(stampOk('my-thing', PNPM), 'AGENTS.md')
+    assert.match(agents, /^## Domains$/m)
+    assert.match(agents, /^## Secrets$/m)
+  })
+
   it('ships the Infisical recipe, not dotenv examples', () => {
     const dir = stampOk('my-thing', PNPM)
     assert.match(read(dir, '.envrc.example'), /infisical export/)
