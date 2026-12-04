@@ -15,6 +15,10 @@
 //   jig-owned      replaced whole with --apply
 //   shared         never written; how each differs from the jig is reported
 //   project-owned  never touched, except by the listed migrations
+// When the flags change the recorded composition, the recorded one is stamped
+// too: an added part's files are created where the repo has none (never over
+// a file), a dropped part's jig-owned files are removed, and the rest it left
+// is reported, never deleted.
 // Zero dependencies; bare Node and git.
 import { spawnSync } from 'node:child_process'
 import {
@@ -106,15 +110,13 @@ const bundleId =
 
 // --- the reference: today's stamp of the same composition --------------------
 
-const scratch = args.reference
-  ? null
-  : mkdtempSync(join(tmpdir(), 'jig-restamp-'))
+const scratch = mkdtempSync(join(tmpdir(), 'jig-restamp-'))
 const reference = args.reference ? resolve(args.reference) : join(scratch, name)
-const cleanUp = () => scratch && rmSync(scratch, { recursive: true, force: true })
+const cleanUp = () => rmSync(scratch, { recursive: true, force: true })
 // Every exit, a fail() or a throw included, takes the scratch stamp with it.
 process.on('exit', cleanUp)
 
-{
+function stampInto(dir, withFlavors, withLayers, what) {
   const optional = (flag, value) => (value ? [flag, value] : [])
   const stamped = spawnSync(
     process.execPath,
@@ -123,12 +125,12 @@ process.on('exit', cleanUp)
       '--name',
       name,
       '--dir',
-      reference,
+      dir,
       '--no-git',
       '--flavors',
-      flavors.join(','),
+      withFlavors.join(','),
       '--layers',
-      layers.join(','),
+      withLayers.join(','),
       ...optional('--title', title),
       ...optional('--bundle-id', bundleId),
       ...optional('--board-scope', sessionConfig?.board?.scope),
@@ -137,9 +139,28 @@ process.on('exit', cleanUp)
     { encoding: 'utf8', env: withoutRepoGitEnv() },
   )
   if (stamped.status !== 0) {
-    fail(`could not stamp the reference:\n${stamped.stderr.trim()}`)
+    fail(`could not stamp ${what}:\n${stamped.stderr.trim()}`)
   }
 }
+stampInto(reference, flavors, layers, 'the reference')
+
+// A changed composition: the recorded one is stamped from this jig too, so
+// what an added part brings and what a dropped part leaves can be named.
+// Without a record there is no earlier composition to compare with.
+const recordedFlavors = record?.flavors ?? flavors
+const recordedLayers = record?.layers ?? layers
+const added = [
+  ...flavors.filter((part) => !recordedFlavors.includes(part)),
+  ...layers.filter((part) => !recordedLayers.includes(part)),
+]
+const dropped = [
+  ...recordedFlavors.filter((part) => !flavors.includes(part)),
+  ...recordedLayers.filter((part) => !layers.includes(part)),
+]
+const previous =
+  added.length > 0 || dropped.length > 0 ? join(scratch, 'previous') : null
+if (previous)
+  stampInto(previous, recordedFlavors, recordedLayers, 'the recorded composition')
 
 // --- compare ----------------------------------------------------------------
 
@@ -166,11 +187,90 @@ const isLink = (path) => lstat(path)?.isSymbolicLink() ?? false
 const git = (gitArgs, cwd) =>
   spawnSync('git', gitArgs, { cwd, env: withoutRepoGitEnv(), encoding: 'utf8' })
 
-const writes = [] // { path, action: 'create' | 'update' | 'remove' | 'migrate', content?, note? }
+// A jig that is not a git checkout names only the day it stamped, in the
+// record and the standard's header. When nothing else the jig owns differs,
+// keep the recorded day, so a re-stamp on a later day changes nothing.
+{
+  const now = JSON.parse(text(reference, '.jig.json')).jig
+  const then = record?.jig
+  if (now.commit === null && then?.commit === null && then.date && then.date !== now.date) {
+    const pinned = {
+      '.jig.json': text(reference, '.jig.json').replace(
+        `"date": ${JSON.stringify(now.date)}`,
+        `"date": ${JSON.stringify(then.date)}`,
+      ),
+      'docs/STANDARDS.md': text(reference, 'docs/STANDARDS.md').replace(
+        `<!-- vendored from the jig on ${now.date} -->`,
+        `<!-- vendored from the jig on ${then.date} -->`,
+      ),
+    }
+    const current = (path) =>
+      here(path) &&
+      existsSync(join(target, path)) &&
+      text(target, path) === (pinned[path] ?? text(reference, path))
+    const unchanged =
+      filesUnder(reference)
+        .filter((path) => classify(path) === 'owned')
+        .every(current) &&
+      ownedDirectories.every((dir) =>
+        filesUnder(target, dir).every((path) => existsSync(join(reference, path))),
+      )
+    if (unchanged)
+      for (const [path, content] of Object.entries(pinned))
+        writeFileSync(join(reference, path), content)
+  }
+}
+
+// Which added or dropped part ships a stamped path: the one whose template
+// has it (`_name` stamps as `.name`, `{{TOKEN}}` as anything). A path no
+// changed part ships on its own (wiring two parts make together) is put down
+// to the change as a whole.
+const templateRoot = join(dirname(generator), '..', 'template')
+const partFiles = new Map()
+function partOf(path, parts) {
+  for (const part of parts) {
+    if (!partFiles.has(part)) {
+      const kind = flavors.includes(part) || recordedFlavors.includes(part)
+        ? 'flavors'
+        : 'layers'
+      const root = join(templateRoot, kind, part)
+      partFiles.set(
+        part,
+        filesUnder(root).map((file) => {
+          const pattern = file
+            .split('/')
+            .map((segment) =>
+              segment
+                .replace(/^_(?!TEMPLATE\.md$)/, '.')
+                .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+                .replace(/\\\{\\\{\s*[A-Z][A-Z0-9_]*\s*\\\}\\\}/g, '.*'),
+            )
+            .join('/')
+          return new RegExp(`^${pattern}$`)
+        }),
+      )
+    }
+    if (partFiles.get(part).some((pattern) => pattern.test(path))) return part
+  }
+  return parts.length === 1 ? parts[0] : 'the composition change'
+}
+
+// Files the new composition has and the recorded one lacks, and the reverse.
+const fresh = new Set(
+  previous ? filesUnder(reference).filter((path) => !existsSync(join(previous, path))) : [],
+)
+const gone = previous
+  ? filesUnder(previous)
+      .filter((path) => !existsSync(join(reference, path)))
+      .sort()
+  : []
+
+const writes = [] // { path, action: 'create' | 'update' | 'remove' | 'migrate', owner, content?, note?, why? }
 const shared = [] // { path, lines: [] }
 const missingShared = []
 const absentProject = []
 const unclassified = []
+const leftovers = [] // { path, why }: what a dropped part left, never deleted
 let ownedCurrent = 0
 
 // package.json: only what the jig asks for. What the project added is its own.
@@ -237,12 +337,18 @@ const drift = (path) =>
 
 for (const path of filesUnder(reference).sort()) {
   const owner = classify(path)
+  const content = text(reference, path)
+  const why = fresh.has(path) ? ` (new from ${partOf(path, added)})` : ''
   if (owner === 'owned') {
-    const content = text(reference, path)
-    if (!here(path)) writes.push({ path, action: 'create', content })
+    if (!here(path)) writes.push({ path, action: 'create', owner, content, why })
     else if (!existsSync(join(target, path)) || text(target, path) !== content)
-      writes.push({ path, action: 'update', content })
+      writes.push({ path, action: 'update', owner, content })
     else ownedCurrent++
+  } else if (fresh.has(path) && !here(path)) {
+    // A part this re-stamp adds: its starting files are stamped where the
+    // repo has nothing, as a fresh stamp would. Never over a file.
+    if (owner === 'unclassified') unclassified.push(path)
+    writes.push({ path, action: 'create', owner, content, why })
   } else if (owner === 'shared' || owner === 'unclassified') {
     if (owner === 'unclassified') unclassified.push(path)
     if (!here(path)) {
@@ -258,16 +364,38 @@ for (const path of filesUnder(reference).sort()) {
   }
 }
 
+// A part this re-stamp drops: the jig-owned files only it shipped go, like
+// any file the jig stops shipping. The rest (an app, a workflow, a licence)
+// is the project's to remove: named, never deleted. One line per app or
+// package the new composition no longer has, not one per file in it.
+for (const path of gone) {
+  if (!here(path)) continue
+  const why = ` (dropped with ${partOf(path, dropped)})`
+  if (classify(path) === 'owned') {
+    writes.push({ path, action: 'remove', owner: 'owned', why })
+    continue
+  }
+  const app = path.match(/^(?:apps|packages)\/[^/]+\//)?.[0]
+  const whole = app && filesUnder(reference, app).length === 0
+  const named = whole ? app : path
+  if (!leftovers.some((left) => left.path === named))
+    leftovers.push({ path: named, why })
+}
+
 // A jig-owned directory is replaced whole: what the jig no longer ships goes.
 for (const dir of ownedDirectories)
   for (const path of filesUnder(target, dir))
-    if (!existsSync(join(reference, path))) writes.push({ path, action: 'remove' })
+    if (
+      !existsSync(join(reference, path)) &&
+      !writes.some((write) => write.path === path)
+    )
+      writes.push({ path, action: 'remove', owner: 'owned' })
 
 for (const { file, summary, migrate } of MIGRATIONS) {
   if (!here(file)) continue
   const content = migrate(text(target, file))
   if (content !== null)
-    writes.push({ path: file, action: 'migrate', content, note: summary })
+    writes.push({ path: file, action: 'migrate', owner: 'project', content, note: summary })
 }
 
 // --- report -----------------------------------------------------------------
@@ -285,10 +413,31 @@ out.push(`  this jig:     ${version(jigNow)}`)
 out.push(`  flavors:      ${flavors.join(', ') || '(none)'}`)
 out.push(`  layers:       ${layers.join(', ') || '(none)'}`)
 
+if (added.length > 0 || dropped.length > 0)
+  out.push(
+    `  recorded:     flavors ${recordedFlavors.join(', ') || '(none)'} · layers ${recordedLayers.join(', ') || '(none)'}`,
+  )
+
 out.push('', `jig-owned: replaced whole${args.apply ? '' : ' with --apply'}`)
-for (const { path, action } of writes.filter((write) => write.action !== 'migrate'))
-  out.push(`  ${action.padEnd(8)}${path}${isLink(path) ? ' (a symlink here: --apply refuses it without --force)' : ''}`)
+for (const { path, action, why = '' } of writes.filter((write) => write.owner === 'owned'))
+  out.push(`  ${action.padEnd(8)}${path}${why}${isLink(path) ? ' (a symlink here: --apply refuses it without --force)' : ''}`)
 out.push(`  ${ownedCurrent} already current`)
+
+const started = writes.filter(
+  (write) => write.action === 'create' && write.owner !== 'owned',
+)
+if (started.length > 0) {
+  out.push(
+    '',
+    `added to the composition: stamped where this repo has no file${args.apply ? '' : ', with --apply'}`,
+  )
+  for (const { path, why } of started) out.push(`  create  ${path}${why}`)
+}
+
+if (leftovers.length > 0) {
+  out.push('', 'dropped from the composition: never deleted. Remove what this repo no longer uses')
+  for (const { path, why } of leftovers) out.push(`  left    ${path}${why}`)
+}
 
 const migrations = writes.filter((write) => write.action === 'migrate')
 if (migrations.length > 0) {
@@ -319,7 +468,8 @@ const clean =
   writes.length === 0 &&
   shared.length === 0 &&
   missingShared.length === 0 &&
-  absentProject.length === 0
+  absentProject.length === 0 &&
+  leftovers.length === 0
 
 // --- apply ------------------------------------------------------------------
 
@@ -375,10 +525,10 @@ else if (args.apply && writes.length > 0)
     `applied ${writes.length} change${writes.length === 1 ? '' : 's'}. Merge the shared files, run the project's verify, and commit`,
   )
 else if (writes.length > 0)
-  out.push(`dry run: nothing written. Re-run with --apply to make the ${writes.length} jig-owned change${writes.length === 1 ? '' : 's'}`)
+  out.push(`dry run: nothing written. Re-run with --apply to make the ${writes.length} change${writes.length === 1 ? '' : 's'} listed to be written`)
 else
   out.push(
-    `${args.apply ? 'nothing written' : 'dry run'}: the jig-owned files are current; what is listed above is for you to merge`,
+    `${args.apply ? 'nothing written' : 'dry run'}: the jig-owned files are current; what is listed above is for you to merge or remove`,
   )
 
 if (args.reference) out.push(`reference stamp kept at ${reference}`)

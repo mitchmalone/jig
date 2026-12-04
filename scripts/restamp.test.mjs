@@ -404,8 +404,118 @@ describe('re-stamp', () => {
     const dir = stamp(['--flavors', 'web-vite'])
     const report = applyOk(dir, ['--layers', 'public'])
     assert.match(report, /create +\.lefthook\/gitleaks\.yml/)
-    assert.match(report, /missing +CONTRIBUTING\.md/)
+    assert.match(report, /create +CONTRIBUTING\.md \(new from public\)/)
+    assert.ok(existsSync(join(dir, 'CONTRIBUTING.md')))
     assert.deepEqual(JSON.parse(read(dir, '.jig.json')).layers, ['public'])
+  })
+
+  it('creates the files a newly added flavor ships, never over a file', () => {
+    const fresh = snapshot(stamp(['--flavors', 'web-vite,api-hono']))
+    const dir = stamp(['--flavors', 'web-vite'])
+    const added = ['--flavors', 'web-vite,api-hono']
+    const dry = restampOk(dir, added)
+    assert.match(dry, /create +apps\/api\/package\.json \(new from api-hono\)/)
+    assert.match(dry, /create +packages\/contracts\/package\.json \(new from api-hono\)/)
+    assert.match(dry, /create +vercel\.json \(new from api-hono\)/)
+    assert.equal(existsSync(join(dir, 'apps/api')), false)
+
+    write(dir, 'apps/api/src/index.ts', 'export const mine = 1\n')
+    applyOk(dir, added)
+    assert.equal(read(dir, 'apps/api/src/index.ts'), 'export const mine = 1\n')
+    for (const path of Object.keys(fresh).filter(
+      (path) =>
+        /^(apps\/api|packages)\//.test(path) && path !== 'apps/api/src/index.ts',
+    ))
+      assert.equal(read(dir, path), fresh[path], path)
+    assert.equal(read(dir, 'vercel.json'), fresh['vercel.json'])
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).flavors, [
+      'web-vite',
+      'api-hono',
+    ])
+    assert.match(restampOk(dir), /nothing to do/)
+  })
+
+  it('removes jig-owned files only a dropped layer shipped', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'ci,public'])
+    const dropped = ['--layers', 'ci']
+    const dry = restampOk(dir, dropped)
+    assert.match(dry, /remove +\.lefthook\/gitleaks\.yml \(dropped with public\)/)
+    assert.ok(existsSync(join(dir, '.lefthook/gitleaks.yml')))
+
+    applyOk(dir, dropped)
+    assert.equal(existsSync(join(dir, '.lefthook/gitleaks.yml')), false)
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).layers, ['ci'])
+  })
+
+  it('refuses to remove a dropped layer file with uncommitted changes', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'public'])
+    applyOk(dir) // commits the stamp
+    edit(dir, '.lefthook/gitleaks.yml', (text) => `${text}# mine\n`)
+    const result = restamp(dir, ['--layers', '', '--apply'])
+    assert.notEqual(result.status, 0, result.out)
+    assert.match(result.stderr, /uncommitted/)
+    assert.match(read(dir, '.lefthook/gitleaks.yml'), /# mine/)
+  })
+
+  it('reports, never deletes, project and shared files of a dropped part', () => {
+    const dir = stamp(['--flavors', 'www-next,web-vite,api-hono', '--layers', 'public'])
+    const dropped = ['--flavors', 'web-vite', '--layers', '']
+    const before = snapshot(dir)
+    const report = applyOk(dir, dropped)
+    for (const [path, part] of [
+      ['apps/www/', 'www-next'],
+      ['apps/api/', 'api-hono'],
+      ['packages/contracts/', 'api-hono'],
+      ['vercel.json', 'api-hono'],
+      ['LICENSE', 'public'],
+      ['CONTRIBUTING.md', 'public'],
+    ])
+      assert.match(
+        report,
+        new RegExp(`left +${path.replaceAll('.', '\\.')} \\(dropped with ${part}\\)`),
+      )
+    // One line per app, not per file.
+    assert.doesNotMatch(report, /left +apps\/www\/.+\//)
+    for (const path of Object.keys(before).filter(
+      (path) => classify(path) !== 'owned',
+    ))
+      assert.equal(read(dir, path), before[path], path)
+  })
+
+  it('re-stamps from a jig that is not a git checkout without a new date', () => {
+    const root = join(scratch, `jig-copy-${counter++}`)
+    for (const part of ['scripts', 'template', 'AGENTS.md'])
+      cpSync(join(jigRoot, part), join(root, part), { recursive: true })
+    const run = (script, args) =>
+      spawnSync(process.execPath, [join(root, 'scripts', script), ...args], {
+        encoding: 'utf8',
+        env,
+      })
+    const dir = join(scratch, `stamp-${counter++}`)
+    const stamped = run('new-project.mjs', [
+      '--name', 'my-thing', '--dir', dir, '--no-git', '--flavors', 'web-vite',
+    ])
+    assert.equal(stamped.status, 0, stamped.stderr)
+    // Stamped on an earlier day.
+    const today = JSON.parse(read(dir, '.jig.json')).jig.date
+    assert.equal(JSON.parse(read(dir, '.jig.json')).jig.commit, null)
+    edit(dir, '.jig.json', (text) => text.replace(today, '2026-01-01'))
+    edit(dir, 'docs/STANDARDS.md', (text) => text.replace(today, '2026-01-01'))
+    const before = snapshot(dir)
+
+    const dry = run('restamp.mjs', [dir])
+    assert.equal(dry.status, 0, dry.stderr)
+    assert.match(dry.stdout, /nothing to do/)
+    const apply = run('restamp.mjs', [dir, '--apply', '--force'])
+    assert.equal(apply.status, 0, apply.stderr)
+    assert.deepEqual(snapshot(dir), before)
+
+    // A change to what the jig owns is a new version: today's date.
+    write(root, 'template/base/CLAUDE.md', '@AGENTS.md\nchanged\n')
+    const changed = run('restamp.mjs', [dir, '--apply', '--force'])
+    assert.equal(changed.status, 0, changed.stderr)
+    assert.equal(JSON.parse(read(dir, '.jig.json')).jig.date, today)
+    assert.match(read(dir, 'docs/STANDARDS.md'), new RegExp(`on ${today}`))
   })
 
   it('re-stamps a Swift repo', { skip: !isMac }, () => {
