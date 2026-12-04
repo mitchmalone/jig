@@ -243,17 +243,13 @@ describe('node version', () => {
     },
   )
 
-  it('leaves Node out of a Bun stamp', () => {
+  it('pins Node in a Bun stamp too: scripts/session.mjs runs on Node', () => {
     const dir = stampOk('my-thing', BUN)
-    assert.equal(existsSync(join(dir, '.node-version')), false)
-    assert.equal(JSON.parse(read(dir, 'package.json')).engines.node, undefined)
-  })
-
-  it('keeps the Node pin in a Bun repo that also ships a Node app', () => {
-    for (const app of ['www-next', 'api-hono', 'web-vite']) {
-      const dir = stampOk('my-thing', ['--flavors', `tui-bun,${app}`])
-      assert.equal(read(dir, '.node-version'), `${NODE}\n`, app)
-    }
+    assert.equal(read(dir, '.node-version'), `${NODE}\n`)
+    const workflow = read(dir, '.github/workflows/verify.yml')
+    assert.match(workflow, /setup-bun/)
+    assert.match(workflow, /node-version-file: \.node-version/)
+    assert.doesNotMatch(workflow, /node-version: /)
   })
 
   it('pins every app Vercel builds to the Node major', () => {

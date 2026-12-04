@@ -243,18 +243,10 @@ if (args.layers.includes('ci')) {
   renameSync(join(workflows, wanted), join(workflows, 'verify.yml'))
 }
 
-// 3. Toolchain swaps drop the base files that no longer apply. A Bun repo
-// runs on Bun, pinned by .bun-version, so it carries no Node pin, unless it
-// also ships an app that runs on Node.
-const nodeApps = ['www-next', 'api-hono', 'web-vite']
+// 3. Toolchain swaps drop the base files that no longer apply.
 const dropped = {
   pnpm: [],
-  bun: [
-    'pnpm-workspace.yaml',
-    ...(args.flavors.some((flavor) => nodeApps.includes(flavor))
-      ? []
-      : ['.node-version']),
-  ],
+  bun: ['pnpm-workspace.yaml'],
   swift: ['tsconfig.base.json', 'eslint.config.js'],
 }
 for (const file of dropped[toolchain])
