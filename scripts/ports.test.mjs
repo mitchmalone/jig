@@ -1,5 +1,5 @@
-// The port registry's write: it re-reads the file, so a stamp that ran
-// alongside another loses neither entry and never takes a block twice.
+// The port registry's write: it re-reads the file, so an entry another
+// stamp wrote while this one composed survives, and its block is refused.
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

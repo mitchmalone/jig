@@ -3,11 +3,11 @@
   "range": { "first": 13000, "last": 14999 },
   "blockSize": 10,
   "projects": {
-    "wriker": { "ports": [4610, 4611, 4612, 4613, 4630, 4631, 4633, 6399], "note": "web, api, www, overlay fixture; e2e web, api, fixture; test Redis" },
+    "wriker": { "ports": [4610, 4611, 4612, 4613, 4630, 4631, 4633, 6399] },
     "emberstash": { "ports": [5373] },
     "trivia-bard": { "ports": [3300] },
-    "backcountry-games": { "ports": [6006, 8081, 8082], "note": "Storybook; one Expo dev server per game, counting up from 8081" },
-    "fikja": { "ports": [3240], "note": "www" },
-    "scuttler": { "ports": [1420, 1421], "note": "Tauri dev server and its HMR socket" }
+    "backcountry-games": { "ports": [6006, 8081, 8082] },
+    "fikja": { "ports": [3240] },
+    "scuttler": { "ports": [1420, 1421] }
   }
 }

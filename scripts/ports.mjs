@@ -93,8 +93,9 @@ export function claimBlock(registry, name, requested) {
 }
 
 // Adds `name`'s block to the registry at `path`. The file is read again
-// here, not reused from the claim, so an entry another stamp wrote meanwhile
-// is kept, and a block it took meanwhile is refused rather than shared.
+// here, not reused from the claim, so an entry another stamp wrote during
+// this stamp is kept, and a block it took is refused rather than shared.
+// Unlocked: this narrows the race to the moment of writing, not closes it.
 // Returns whether the file changed.
 export function recordBlock(path, name, base) {
   const registry = readRegistry(path)
