@@ -86,9 +86,17 @@ Every repo has a single **`verify`** command = typecheck + lint + test (plus pro
 ## Environment & Configuration
 
 - Env vars for anything that changes between environments; validate at startup (Zod-parsed `src/env.ts`), no raw `process.env` elsewhere. `env.ts` is the manifest of what an app needs — the single source of truth, not an `.example` file.
-- **Infisical is the env/secret source for every tier** — dev, prod, and operator credentials alike. One workspace per project; `.infisical.json` (workspace pointer, no secret material) is **committed**. Locally, direnv (`.envrc`, gitignored, per-machine) injects the dev environment into the shell via the Infisical CLI (`infisical login` once per machine). Deploy platforms get prod values through the Infisical integration or a synced export.
-- **No real env value ever lives on disk** — not even gitignored. A `.env.*` file holding a real value is a migration not yet finished. Dotenv fallbacks in code are acceptable for offline work only; a shell-injected value always wins (dotenv never overrides).
-- Operator credentials (prod DB passwords, deploy tokens, DNS keys) live in the workspace's prod environment and reach a local machine only through the CLI at time of use — never a `.env.infra.*` file.
+- **Infisical is the env/secret source for every tier** — dev, prod, and operator credentials alike. One workspace per project; `.infisical.json` (workspace pointer, no secret material) is **committed**. Locally, direnv (`.envrc`, gitignored, per-machine) injects the dev environment into the shell via the Infisical CLI (`infisical login` once per machine).
+- **No `.env` file holds a value** — not committed, not gitignored, not as a local copy. A `.env*` file holding a value is a migration not yet finished, and `scripts/env-check.mjs`, first in `verify`, fails on one (gitignored files included). The script is the jig's, like `scripts/session.mjs`: tested in the jig, copied into a project unchanged, replaced whole on reconciliation. Fix it in the jig, never in a project.
+- **Sync is the only route out.** Values reach Vercel and GitHub Actions through an Infisical Secret Sync, using the organization's app connections. No hand-copying, no push scripts, no secret set directly in a destination. GitHub Actions read synced Actions secrets; a workflow that fetches from Infisical at run time is a recorded deviation.
+- **One folder per consumer.** Each environment has one folder per consumer the project has: `/api` (the app Vercel project), `/www` (the marketing site), `/ci` (GitHub Actions), and `/infra` for operator credentials. `/infra` is never synced.
+- **A synced folder holds exactly what its consumer reads.** For an app, that is the keys in its `env.ts`; for CI, the secrets its workflows name. Nothing else: a sync pushes the whole folder.
+- **Production folders hold production values.** A folder is never seeded by copying dev.
+- **Platform-injected variables belong to the platform.** Anything a Vercel Marketplace integration injects (Neon, Blob) and anything Vercel issues itself (`VERCEL_OIDC_TOKEN`) stays out of synced folders. This is the one exception to Infisical as the source.
+- **One sync per Infisical environment per destination.** `prod` syncs to Vercel Production, `dev` to Vercel Preview. Vercel Development gets no sync: local development reads Infisical through direnv. A sync is named `<project>-<surface>-<env>`, after its Infisical environment, so the name stays unique.
+- **Syncs are recorded.** The project `AGENTS.md` lists each sync: name, source folder, destination, environment.
+- The steps (folders, fingerprints, creating and checking a sync, migrating a repo) live in the stamped `docs/SECRETS.md`.
+- Operator credentials (prod DB passwords, deploy tokens, DNS keys) live in the prod environment's `/infra` folder and reach a local machine only through the CLI at time of use — never a `.env.infra.*` file.
 - Local services bind **project-unique ports** (offset the default range per project) so multiple stacks coexist on one machine; record the ports in the project `AGENTS.md`.
 
 ## Git & Commits
@@ -123,6 +131,14 @@ Every repo has a single **`verify`** command = typecheck + lint + test (plus pro
 - **Deploy topology: one Vercel project per framework surface, two per product.** `www` (static Next, Root Directory `apps/www`) and the app project (Root Directory at the repo root; the root `vercel.json` declares the Vite build and the Hono API as two services of that one project — genuinely same-origin `/api/*`, no cross-project rewrites, one atomic deployment). Don't give the API its own project. Each build carries an ignore step in its `vercel.json` so it only runs when its app changed.
 - **After pushing, check the run.** Don't assume it passed. Fix red builds before moving on.
 - Releases are tag-triggered: notes written first from a template, then tag → build → publish → fan-out jobs push to generated satellites, each no-oping honestly when unconfigured.
+
+## Domains
+
+- `<domain>` serves the marketing site (`apps/www`, the `www` Vercel project). `www.<domain>` redirects to it: the root is canonical.
+- `app.<domain>` serves the product app, with its API at `app.<domain>/api/*` (the app project, per the deploy topology above). There is no `api.<domain>`: an API on its own host needs its own project or cross-origin cookies, and the topology rules out both.
+- `mcp.<domain>` exists only when the product has an MCP server. It is a domain on the app project, routed to the API's MCP route, so the product stays at two projects.
+- A host the product doesn't need isn't created.
+- The project `AGENTS.md` lists its domains and the Vercel project that serves each.
 
 ## Working State
 

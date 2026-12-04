@@ -16,7 +16,8 @@
     "lint": "xcrun swift-format lint --strict --recursive apps packages",
     "format": "xcrun swift-format format -i --recursive apps packages && prettier --write .",
     "format:check": "xcrun swift-format lint --strict --recursive apps packages && prettier --check .",
-    "verify": "pnpm format:check && pnpm test && pnpm build"
+    "env:check": "node scripts/env-check.mjs",
+    "verify": "pnpm env:check && pnpm format:check && pnpm test && pnpm build"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",

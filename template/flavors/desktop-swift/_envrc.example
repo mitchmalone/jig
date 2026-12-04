@@ -5,5 +5,9 @@ export DEVELOPMENT_TEAM=XXXXXXXXXX
 
 # Only if the app needs env/secrets. Once per machine: `infisical login`.
 # Once per project: `infisical init`, which writes .infisical.json
-# (workspace pointer, no secrets) — commit it.
-# eval "$(infisical export --env=dev --format=dotenv-export)"
+# (workspace pointer, no secrets) — commit it. Values live in folders, and
+# an export without --path reads only `/`, so export each app folder the
+# local build reads (docs/SECRETS.md, step 1). Never /ci or /infra.
+# eval "$(infisical export --env=dev --path=/api --format=dotenv-export)"
+# With the marketing site:
+# eval "$(infisical export --env=dev --path=/www --format=dotenv-export)"

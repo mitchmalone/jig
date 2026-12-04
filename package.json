@@ -11,7 +11,8 @@
     "check": "for f in scripts/*.mjs template/base/scripts/*.mjs template/flavors/*/scripts/*.mjs; do node --check \"$f\" || exit 1; done",
     "test": "node --test 'scripts/*.test.mjs'",
     "smoke": "node scripts/smoke.mjs",
-    "verify": "pnpm check && pnpm test && pnpm smoke"
+    "env:check": "node scripts/env-check.mjs",
+    "verify": "pnpm check && pnpm env:check && pnpm test && pnpm smoke"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",

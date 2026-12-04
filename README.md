@@ -12,12 +12,12 @@ node scripts/new-project.mjs --name my-thing \
   --layers ci,public
 ```
 
-Compose order: `base` → flavors → layers (later files win). The stamp ends with a git repo whose `verify` gate (typecheck + lint + format check + test) passes after install. The generator refuses to finish if any `{{PLACEHOLDER}}` survives substitution.
+Compose order: `base` → flavors → layers (later files win). The stamp ends with a git repo whose `verify` gate (env-check + typecheck + lint + format check + test) passes after install. The generator refuses to finish if any `{{PLACEHOLDER}}` survives substitution.
 
 - **Flavors** — `www-next` (static-first marketing site), `api-hono` (+ Zod contracts and db seed packages; with `web-vite`, deploys as one Vercel project via a root `vercel.json`), `web-vite` (product web app), `tui-bun` (Bun toolchain swap for compiled-binary CLIs/TUIs), `desktop-tauri` (Rust standards delta; scaffold the app from upstream), `desktop-swift` (native Apple app: pure SwiftPM packages + XcodeGen-described SwiftUI app, Swift Testing, swift-format).
 - **Layers** — `ci` (GitHub Actions running the same verify gate as the pre-push hook), `public` (LICENSE, CONTRIBUTING, issue templates, gitleaks as a lefthook fragment and its own CI workflow, tag-triggered release fan-out to generated satellite repos). `ci` does not apply to `desktop-swift`.
 - Flags: `--title` (human-facing name for headings and page titles; defaults to the kebab name in Title Case), `--dir`, `--author`, `--bundle-id` (Swift apps), `--board-scope` and `--backlog` (see Sessions), `--no-git`, `--verify` (install + run the gate immediately).
-- Every stamp vendors the standard as `docs/STANDARDS.md`, records the jig commit and its composition in `.jig.json`, and ships an `.envrc.example` with the Infisical + direnv recipe.
+- Every stamp vendors the standard as `docs/STANDARDS.md`, records the jig commit and its composition in `.jig.json`, and ships an `.envrc.example` with the Infisical + direnv recipe. Its `verify` starts with `scripts/env-check.mjs`, which fails when any `.env` file holds a value. `docs/SECRETS.md` is the runbook for getting values into Infisical and synced out.
 
 ## Re-stamping
 
@@ -33,7 +33,29 @@ node scripts/restamp.mjs ../my-thing --apply    # write what the jig owns
 - **Project files are never touched**: `AGENTS.md`, `DEVIATIONS.md`, `docs/DECISIONS.md`, `session.config.json`, everything under `apps/` and `packages/`. The one exception is a listed migration, a change the new jig-owned scripts need (today: `board.profile` leaves `session.config.json`). An added flavor's starting files are created only where nothing exists (below).
 - **Changing the composition** (`--flavors`, `--layers` that differ from `.jig.json`): a file an added flavor or layer ships is created where the repo has nothing at that path; an existing file is never overwritten, and an app or package is stamped only when its whole directory is absent (one the repo already has is listed, not stamped into). A jig-owned file only a dropped part shipped is removed; anything else it left (an app, a licence, a workflow, its `package.json` scripts and dependencies) is listed for you to remove and never deleted. That list appears only on the re-stamp that changes the composition, so act on it then. A recorded flavor or layer this jig no longer has is named, and of what it left only its jig-owned files are listed. When the recorded composition can't be stamped any more (a combination the generator now refuses, a Swift stamp off a Mac), the re-stamp stops: clean up by hand, edit `.jig.json` to what the repo now is, commit, and re-run.
 
-Who owns what is one list, `scripts/restamp-rules.mjs`. Every stamp records the jig commit and its flavors and layers in a committed `.jig.json`; a re-stamp reads the composition from it and updates it. A repo stamped before the record existed names its composition once: `--flavors www-next,api-hono --layers ci`. Flags: `--reference <dir>` keeps the fresh stamp the repo was compared against, to copy from; `--force` lets `--apply` overwrite what it otherwise refuses (uncommitted or gitignored changes to the files it would write or remove, a symlink at a jig-owned path or a symlinked directory above one, a target that is not a git work tree), but never a write or removal through a symlinked directory that leads outside the repo; `--name`, `--title` and `--bundle-id` when they can't be read back from the repo. After `--apply`: merge the shared files, run the project's `verify`, commit.
+Who owns what is one list, `scripts/restamp-rules.mjs`. Every stamp records the jig commit and its flavors and layers in a committed `.jig.json`; a re-stamp reads the composition from it and updates it. A repo stamped before the record existed names its composition once: `--flavors www-next,api-hono --layers ci`. Flags: `--reference <dir>` keeps the fresh stamp the repo was compared against, to copy from; `--force` lets `--apply` overwrite what it otherwise refuses (uncommitted or gitignored changes to the files it would write or remove, a symlink at a jig-owned path or a symlinked directory above one, a target that is not a git work tree), but never a write or removal through a symlinked directory that leads outside the repo; `--name`, `--title` and `--bundle-id` when they can't be read back from the repo. After `--apply`: merge the shared files, walk the checklist below, run the project's `verify`, commit, all as one change on its own branch.
+
+### After `--apply`: the checklist
+
+A re-stamp brings the jig's files; it cannot see Infisical, Vercel or DNS, where most of the secrets and domain rules live. Each item below is met, or recorded in the project's `DEVIATIONS.md` with why and the trigger that would reconverge it. A gap that is neither is not done. A decision the reconciliation makes goes in the project's `docs/DECISIONS.md`.
+
+Secrets:
+
+- [ ] `env-check` passes: no `.env` file holds a value, gitignored ones included. `scripts/env-check.mjs` arrives with `--apply`; the report on the shared `package.json` shows the `env:check` script to merge, first in `verify`.
+- [ ] Each Infisical environment has one folder per consumer the project has (`/api`, `/www`, `/ci`, `/infra`), and each synced folder holds exactly the keys its consumer reads. `/infra` is not synced.
+- [ ] Every synced folder has a recorded sync: it exists in Infisical and the project `AGENTS.md` lists it (name, source folder, destination, environment).
+- [ ] No destination secret without an Infisical source: every Vercel env var and GitHub Actions secret comes from a sync, unless the platform injects it.
+- [ ] Destination keys match their folders (`docs/SECRETS.md`, step 5): deletion protection leaves a key removed from a folder behind in the destination, so this check recurs at every reconciliation, not only when a sync is created.
+- [ ] Prod folders hold prod values: no prod value has the same fingerprint as its dev counterpart unless it should (`docs/SECRETS.md`, step 3).
+
+Domains:
+
+- [ ] Do the domains listed in the project `AGENTS.md` match the layout? Root canonical with `www` redirecting to it, `app.<domain>` for the app with its API at `/api/*`, `mcp.<domain>` only with an MCP server and on the app project. If the domains aren't listed, list them first.
+- [ ] Does any config or env value point at an `api.` host? Search the code and config (`git grep -n 'api\.'`), the Infisical folders and the destinations' env. If one does, plan the move (`docs/SECRETS.md`, "Moving an existing API from `api.` to `app.`") or record the deviation.
+
+Everything else:
+
+- [ ] Read the jig's `docs/DECISIONS.md` entries added since the stamp being replaced. The header of the `docs/STANDARDS.md` that `--apply` overwrote names the jig commit (`git show HEAD:docs/STANDARDS.md | head -1`); in the jig, `git diff <commit> HEAD -- docs/DECISIONS.md` shows exactly those entries, whatever their dates. A header with a date and no commit: read every entry dated on or after it. Each rule they change is either followed or recorded as a deviation.
 
 ## Sessions
 
@@ -70,11 +92,11 @@ pnpm verify      # + stamp, install and verify the pnpm, Bun and Swift compositi
 - `AGENTS.md` — the canonical coding standards and agent operating rules (self-contained; projects inherit it).
 - `template/` — the files stamped into new projects: a shared base, stack flavors, and optional layers.
 - `scripts/` — the generator that does the stamping, the re-stamp that brings a project to a later jig, their tests, and the smoke-stamp runner.
-- `docs/DECISIONS.md` and `docs/LEARNINGS.md` — this repo's own decisions, and the learnings a contributor needs. Its backlog and learnings live where every project's do. The jig follows its own rules, and reaches the template's session commands and script by symlink (`.claude/skills`, `scripts/session.mjs`) so it runs exactly what it stamps.
+- `docs/DECISIONS.md` and `docs/LEARNINGS.md` — this repo's own decisions, and the learnings a contributor needs. Its backlog and learnings live where every project's do. The jig follows its own rules, and reaches the template's session commands and scripts by symlink (`.claude/skills`, `scripts/session.mjs`, `scripts/env-check.mjs`) so it runs exactly what it stamps.
 
 ## Philosophy
 
 - **Decide once, write it down.** Standing policies are recorded with their reasoning and not relitigated. Deferrals are recorded with the trigger that would revisit them.
 - **Each fact has one home.** Decisions ship with the code they constrain. Work items live in one backlog across every project; handoffs and learnings live on a board. A session starts and ends with a command, not with a paragraph the agent has to remember.
-- **One gate.** A single verify command (typecheck + lint + test) that the pre-push hook, CI, and the definition of done all reference.
+- **One gate.** A single verify command (env-check + typecheck + lint + test) that the pre-push hook, CI, and the definition of done all reference.
 - **Deviations are documented, never silent.** A project may diverge from the jig — in a file that says what diverged and why.

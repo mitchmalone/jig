@@ -18,7 +18,8 @@
     "lint": "bunx eslint . --max-warnings 0",
     "format": "bunx prettier --write .",
     "format:check": "bunx prettier --check .",
-    "verify": "bun run typecheck && bun run lint && bun run format:check && bun test"
+    "env:check": "bun scripts/env-check.mjs",
+    "verify": "bun run env:check && bun run typecheck && bun run lint && bun run format:check && bun test"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",

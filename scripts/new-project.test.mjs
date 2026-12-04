@@ -381,12 +381,56 @@ describe('stamped docs and env', () => {
     assert.match(read(dir, 'CONTRIBUTING.md'), /`bun install`/)
   })
 
+  it('gives the project AGENTS.md a place for its domains and syncs', () => {
+    const agents = read(stampOk('my-thing', PNPM), 'AGENTS.md')
+    assert.match(agents, /^## Domains$/m)
+    assert.match(agents, /^## Secrets$/m)
+  })
+
+  it('ships the secrets runbook, with sync names for this project', () => {
+    for (const extra of [PNPM, BUN]) {
+      const runbook = read(stampOk('my-thing', extra), 'docs/SECRETS.md')
+      assert.match(runbook, /`my-thing-api-prod`/)
+      assert.match(runbook, /^## Moving an existing API from `api\.` to `app\.`$/m)
+      // env-check's failure message names this section.
+      assert.match(runbook, /^## 6\. Migrating a repo /m)
+    }
+  })
+
   it('ships the Infisical recipe, not dotenv examples', () => {
     const dir = stampOk('my-thing', PNPM)
     assert.match(read(dir, '.envrc.example'), /infisical export/)
     assert.equal(existsSync(join(dir, '.env.api.example')), false)
     assert.match(read(dir, '.gitignore'), /^\.envrc$/m)
   })
+
+  // Values live in folders, and an export without --path reads only `/`.
+  it('exports app folders locally, never the root, /ci or /infra', () => {
+    for (const recipe of [
+      'template/base/_envrc.example',
+      'template/flavors/desktop-swift/_envrc.example',
+    ]) {
+      const text = readFileSync(join(jigRoot, recipe), 'utf8')
+      const exports = text.match(/infisical export[^\n]*/g) ?? []
+      assert.ok(exports.length > 0, recipe)
+      for (const line of exports)
+        assert.match(line, /--path=\/(api|www)\b/, `${recipe}: ${line}`)
+      assert.match(text, /--path=\/api\b/, recipe)
+      assert.match(text, /--path=\/www\b/, recipe)
+    }
+  })
+})
+
+describe('env check', () => {
+  const compositions = { pnpm: PNPM, bun: BUN, ...(isMac && { swift: SWIFT }) }
+  for (const [label, extra] of Object.entries(compositions))
+    it(`runs the env check first in a ${label} stamp's verify`, () => {
+      const dir = stampOk('my-thing', extra)
+      const { scripts } = JSON.parse(read(dir, 'package.json'))
+      assert.match(scripts['env:check'], / scripts\/env-check\.mjs$/)
+      assert.match(scripts.verify, /^(pnpm|bun run) env:check && /)
+      assert.match(read(dir, 'scripts/env-check.mjs'), /^#!\/usr\/bin\/env node/)
+    })
 })
 
 describe('session system', () => {

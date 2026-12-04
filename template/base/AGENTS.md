@@ -6,7 +6,7 @@
 
 ## Standard
 
-This project was stamped from the [jig](https://github.com/mitchmalone/jig). Its standard lives **in this repo** at `docs/STANDARDS.md` (vendored at stamp time) — that copy governs; do not consult or "upgrade to" the jig's current version mid-task. This file carries **deltas only** — identity, stack, invariants — never restatements. Divergences live in `DEVIATIONS.md` with a justification. Refreshing `docs/STANDARDS.md` from the jig is a deliberate reconciliation, done as its own change.
+This project was stamped from the [jig](https://github.com/mitchmalone/jig). Its standard lives **in this repo** at `docs/STANDARDS.md` (vendored at stamp time) — that copy governs; do not consult or "upgrade to" the jig's current version mid-task. This file carries **deltas only** — identity, stack, invariants — never restatements. Divergences live in `DEVIATIONS.md` with a justification. Refreshing `docs/STANDARDS.md` from the jig is a deliberate reconciliation, done as its own change by the checklist in the jig's README.
 
 ## Sessions
 
@@ -24,6 +24,21 @@ Working state lives outside the repo — see the standard for roles and discipli
 | Surface | Choice |
 | ------- | ------ |
 | …       | …      |
+
+## Domains
+
+<!-- Every host the product answers on and the Vercel project that serves it (see the standard, "Domains"). Delete what doesn't apply. -->
+
+- `example.com` — `www` project (`www.example.com` redirects here)
+- `app.example.com` — app project, API at `/api/*`
+
+## Secrets
+
+<!-- Every Infisical Secret Sync: name, source folder, destination, environment (see the standard, "Environment & Configuration"). -->
+
+- `{{PROJECT_NAME}}-api-prod`: `/api` (prod) → Vercel, app project, Production
+- `{{PROJECT_NAME}}-api-dev`: `/api` (dev) → Vercel, app project, Preview
+- `{{PROJECT_NAME}}-ci-prod`: `/ci` (prod) → GitHub Actions secrets
 
 ## Invariants
 

@@ -1,0 +1,1 @@
+../template/base/scripts/env-check.mjs
