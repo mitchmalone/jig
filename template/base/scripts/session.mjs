@@ -325,22 +325,19 @@ function createStores(config, run) {
     // writes with and at the same version, so the text converts the same way.
     append(id, markdown) {
       try {
-        notion(
-          [
-            `v1/pages/${id}/markdown`,
-            '-X',
-            'PATCH',
-            '-d',
-            JSON.stringify({
-              type: 'insert_content',
-              insert_content: { content: markdown, position: { type: 'end' } },
-            }),
-          ],
-          { isWrite: true },
-        )
+        run('ntn', [
+          'api',
+          `v1/pages/${id}/markdown`,
+          '-X',
+          'PATCH',
+          '-d',
+          JSON.stringify({
+            type: 'insert_content',
+            insert_content: { content: markdown, position: { type: 'end' } },
+          }),
+        ])
       } catch (error) {
-        if (!(error instanceof SessionError)) throw error
-        fail(`Notion did not take the page body (${error.message})`)
+        fail(`Notion did not take the page body (${reason(error)})`)
       }
     },
     // The channel's threads, and whether the channel exists yet.
@@ -398,8 +395,25 @@ function toItem(page) {
     status: properties.Status?.select?.name ?? '',
     droids: droidIds(properties.Owner),
     pr: properties['PR Link']?.url ?? '',
+    project: {
+      ids: (properties.Project?.relation ?? []).map((entry) => entry?.id),
+      name: properties.Project?.select?.name ?? '',
+    },
   }
 }
+
+// Notion writes a page id with or without dashes, in either case.
+const sameId = (a, b) =>
+  typeof a === 'string' &&
+  typeof b === 'string' &&
+  a.replaceAll('-', '').toLowerCase() === b.replaceAll('-', '').toLowerCase()
+
+// The backlog is shared by every project, so being in it is not enough: the
+// item's Project has to be this one, as a relation or as a select.
+const isInProject = (item, project) =>
+  project.value.relation
+    ? item.project.ids.some((id) => sameId(id, project.value.relation[0].id))
+    : item.project.name === project.value.select.name
 
 // The page ids in a relation value. They go into an API path, so anything
 // that is not an id is dropped.
@@ -736,6 +750,32 @@ function pull({ dir, config, stores, now, log }) {
   return 0
 }
 
+// The live item, refused unless it is this project's: in the backlog the
+// config names, and filed under the project it names. --force never covers
+// another project's item.
+function ownItem(id, config, stores) {
+  const item = stores.item(id)
+  if (item.dataSource !== config.backlog.dataSource)
+    fail(`"${item.name}" is not in this project's backlog`)
+  if (!isInProject(item, stores.project()))
+    fail(
+      `"${item.name}" belongs to another project, not ${config.backlog.project}: change it from that project's session`,
+    )
+  return item
+}
+
+// Whether this session raised the item: its spec is then this session's own.
+const isRaisedHere = (state, id) =>
+  (state?.written ?? []).some(
+    (entry) =>
+      typeof entry === 'string' &&
+      entry.startsWith('raise ') &&
+      sameId(entry.slice('raise '.length).split(':')[0], id),
+  )
+
+const fingerprint = (text) =>
+  createHash('sha256').update(text).digest('hex').slice(0, 8)
+
 function start({ dir, config, stores, log }, [rawId], flags) {
   const id = pageId(rawId, 'start')
   requireState(dir)
@@ -743,9 +783,7 @@ function start({ dir, config, stores, log }, [rawId], flags) {
   // since the pull. In Progress is the lock. The check and the write are two
   // calls, so two sessions starting the same item within the same second can
   // both succeed; one session per project is the norm that makes this enough.
-  const item = stores.item(id)
-  if (item.dataSource !== config.backlog.dataSource)
-    fail(`"${item.name}" is not in this project's backlog`)
+  const item = ownItem(id, config, stores)
   // --force takes over another session's lock and nothing else: an item that
   // waits on a person, or is not yet agreed, is made Ready first.
   if (item.status === 'In Progress' && !flags.force)
@@ -780,17 +818,30 @@ function set({ root, dir, config, stores, log }, [rawId], flags) {
   const body = flags.file && readText(root, flags.file)
   if (flags.file && !body)
     fail(`${flags.file} is empty: nothing to write to the page body`)
-  const item = stores.item(id)
-  if (item.dataSource !== config.backlog.dataSource)
-    fail(`"${item.name}" is not in this project's backlog`)
+  const item = ownItem(id, config, stores)
   // Changing an In Progress item releases the lock, so only the session that
   // holds it does that without the owner of the backlog's word. A body edit
   // counts as a change: the holder may be rewriting that page.
-  const ours = loadState(dir)?.claimed.some((claim) => claim.id === id)
+  const state = loadState(dir)
+  const ours = state?.claimed.some((claim) => claim.id === id)
   if (item.status === 'In Progress' && !ours && !flags.force)
     fail(
       `"${item.name}" is In Progress and this session does not hold it. Release it only on the owner of the backlog's word, with \`set --force\`; to take it over, use \`start --force\`.`,
     )
+  // Replacing a body rewrites the spec and its acceptance criteria, which are
+  // the owner of the backlog's: only the session that raised the item does
+  // that unasked. Appending news never needs leave. A Done item's body is the
+  // record of what was done, so nothing replaces it unasked.
+  if (body && !flags.append && !flags.force) {
+    if (item.status === 'Done')
+      fail(
+        `"${item.name}" is Done: its body is the record of what was done. Add to it with --append, or replace it only on the owner of the backlog's word, with \`set --force\`.`,
+      )
+    if (!isRaisedHere(state, id))
+      fail(
+        `Replacing the body of "${item.name}" rewrites its spec, and this session did not raise it. Add news with --append, or replace it only on the owner of the backlog's word, with \`set --force\`.`,
+      )
+  }
   if (changes.length > 0) {
     stores.update(
       id,
@@ -817,7 +868,11 @@ function set({ root, dir, config, stores, log }, [rawId], flags) {
     if (flags.append) stores.append(id, body)
     else stores.body(id, body)
     const how = flags.append ? 'appended' : 'replaced'
-    record(dir, `set ${id}: body ${how} from ${flags.file}`)
+    // The fingerprint tells two writes from the same file apart.
+    record(
+      dir,
+      `set ${id}: body ${how} from ${flags.file} (sha256 ${fingerprint(body)})`,
+    )
     log(
       flags.append
         ? `Appended ${flags.file} to ${id}'s body.`
@@ -988,6 +1043,8 @@ export function main(
   if (!COMMANDS.includes(command))
     fail(`usage: session.mjs <${COMMANDS.join('|')}> — see the file header`)
   const { positional, flags } = parseArgs(rest)
+  if (flags.append && command !== 'set')
+    fail('--append is only for set, where it adds --file to an item body')
   const dir = join(root, 'local', 'session')
   if (command === 'discard')
     return discard({ root, dir, run, log }, positional, flags)
