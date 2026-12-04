@@ -3,6 +3,7 @@
 // No network: `ntn` and `vercel board` are replaced by a recording fake.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -56,7 +57,7 @@ const page = (id, name, status, droid = null, pr = null) => ({
     Name: { title: [{ plain_text: name }] },
     Status: { select: status ? { name: status } : null },
     Owner: ownerRollup(droid),
-    Project: { select: { name: 'My Thing' } },
+    Project: { type: 'relation', relation: [{ id: 'proj-1' }], has_more: false },
     'PR Link': { url: pr },
   },
 })
@@ -621,6 +622,7 @@ describe('pull', () => {
     session(['start', '11111111-1111-4111-8111-111111111111'], [
       ['pages/11111111-1111-4111-8111-111111111111 -X PATCH', {}],
       ['pages/11111111-1111-4111-8111-111111111111', page('11111111-1111-4111-8111-111111111111', 'Add the revoke button', 'Ready')],
+      ...projectRoutes(),
     ])
     writeFileSync(local('plan.md'), '# plan')
     calls = []
@@ -638,6 +640,7 @@ describe('start', () => {
   const live = (status, owner) => [
     ['pages/11111111-1111-4111-8111-111111111111 -X PATCH', {}],
     ['pages/11111111-1111-4111-8111-111111111111', page('11111111-1111-4111-8111-111111111111', 'Add the revoke button', status, owner)],
+    ...projectRoutes(),
   ]
 
   it('claims a Ready item, writes only its status, and records the claim', () => {
@@ -711,6 +714,7 @@ describe('set', () => {
   const live = (status, owner) => [
     [`pages/${ITEM} -X PATCH`, {}],
     [`pages/${ITEM}`, page(ITEM, 'An item', status, owner)],
+    ...projectRoutes(),
   ]
   const patched = () => calls.some((call) => call.line.includes('-X PATCH'))
 
@@ -726,6 +730,7 @@ describe('set', () => {
           'pages/77777777-7777-4777-8777-777777777777',
           page('77777777-7777-4777-8777-777777777777', 'An item', 'In Progress'),
         ],
+        ...projectRoutes(),
       ],
     )
     const patch = calls.find((call) => call.line.includes('-X PATCH'))
@@ -787,7 +792,348 @@ describe('set', () => {
   })
 
   it('says what set can change when given nothing', () => {
-    assert.throws(() => session(['set', ITEM], []), /--status, --pr$/)
+    assert.throws(() => session(['set', ITEM], []), /--status, --pr, --file$/)
+  })
+
+  describe("another project's item in the shared backlog", () => {
+    beforeEach(() => writeFileSync(join(root, 'body.md'), '- New body.\n'))
+    const elsewhere = (schema, other) => {
+      const item = page(ITEM, 'Their item', 'Ready')
+      item.properties.Project = other
+      return [
+        [`pages/${ITEM}/markdown`, {}],
+        [`pages update ${ITEM}`, {}],
+        [`pages/${ITEM} -X PATCH`, {}],
+        [`pages/${ITEM}`, item],
+        ...projectRoutes(schema),
+      ]
+    }
+    const changes = [
+      ['--status', 'Blocked'],
+      ['--pr', 'https://gh.test/pr/9'],
+      ['--file', 'body.md'],
+      ['--file', 'body.md', '--append'],
+      ['--status', 'Done', '--force'],
+    ]
+
+    for (const [kind, schema, other] of [
+      [
+        'relation',
+        RELATION_SCHEMA,
+        { type: 'relation', relation: [{ id: 'proj-9' }], has_more: false },
+      ],
+      ['select', SELECT_SCHEMA, { type: 'select', select: { name: 'Other' } }],
+    ])
+      it(`refuses status, PR and body changes alike (${kind})`, () => {
+        for (const args of changes) {
+          calls = []
+          assert.throws(
+            () => session(['set', ITEM, ...args], elsewhere(schema, other)),
+            (error) =>
+              error instanceof SessionError &&
+              /"Their item" belongs to another project, not My Thing/.test(
+                error.message,
+              ),
+            args.join(' '),
+          )
+          assert.equal(
+            calls.some(
+              (call) =>
+                call.line.includes('-X PATCH') ||
+                call.line.includes('pages update'),
+            ),
+            false,
+          )
+        }
+      })
+
+    it('refuses an item with no project', () => {
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Blocked'],
+            elsewhere(RELATION_SCHEMA, { type: 'relation', relation: [] }),
+          ),
+        /"Their item" has no project, so it is not filed under My Thing/,
+      )
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Blocked'],
+            elsewhere(SELECT_SCHEMA, { type: 'select', select: null }),
+          ),
+        /"Their item" has no project/,
+      )
+    })
+
+    it('is refused by start too', () => {
+      session(['pull'])
+      calls = []
+      assert.throws(
+        () =>
+          session(
+            ['start', ITEM],
+            elsewhere(RELATION_SCHEMA, {
+              type: 'relation',
+              relation: [{ id: 'proj-9' }],
+            }),
+          ),
+        /belongs to another project/,
+      )
+      assert.equal(
+        calls.some((call) => call.line.includes('-X PATCH')),
+        false,
+      )
+    })
+
+    it("accepts this project's item when the backlog keeps Project as a select", () => {
+      session(
+        ['set', ITEM, '--status', 'Blocked'],
+        elsewhere(SELECT_SCHEMA, {
+          type: 'select',
+          select: { name: 'My Thing' },
+        }),
+      )
+      assert.ok(calls.some((call) => call.line.includes('-X PATCH')))
+    })
+  })
+
+  describe('--file', () => {
+    const MARKDOWN = `pages/${ITEM}/markdown -X PATCH`
+    const BODY = `pages update ${ITEM}`
+    const bodyRoutes = (status = 'Ready') => [
+      [MARKDOWN, { object: 'page_markdown', id: ITEM }],
+      [BODY, {}],
+      ...live(status),
+    ]
+    const wrote = (match) => calls.some((call) => call.line.includes(match))
+    const written = () => JSON.parse(readLocal('session.json')).written
+    // The record names the text written, so two writes from one file differ.
+    const print = (text) =>
+      createHash('sha256').update(text).digest('hex').slice(0, 8)
+    const NEW = print('- New body.')
+    // This session raised the item, so its spec is this session's to rewrite.
+    const raiseIt = () => {
+      session(['pull'])
+      session(['raise', 'An item'], [['v1/pages', { id: ITEM }], ...projectRoutes()])
+      calls = []
+    }
+    beforeEach(() => writeFileSync(join(root, 'body.md'), '- New body.\n'))
+
+    it('replaces the page body, converted the way raise converts it', () => {
+      raiseIt()
+      const { out } = session(['set', ITEM, '--file', 'body.md'], bodyRoutes())
+      const body = calls.find((call) => call.line.includes(BODY))
+      // One argument, so a body that starts with a dash is not read as a flag.
+      assert.ok(body.args.includes('--content=- New body.'))
+      assert.equal(wrote('-X PATCH'), false)
+      assert.match(out, /replaced the body of 7777.*with body\.md/i)
+      assert.equal(
+        written().at(-1),
+        `set ${ITEM}: body replaced from body.md (sha256 ${NEW})`,
+      )
+    })
+
+    it("will not replace a spec this session did not raise, unless forced", () => {
+      session(['pull'])
+      calls = []
+      assert.throws(
+        () => session(['set', ITEM, '--file', 'body.md'], bodyRoutes()),
+        (error) =>
+          error instanceof SessionError &&
+          /did not raise it/.test(error.message) &&
+          /--append/.test(error.message) &&
+          /owner of the backlog's word.*--force/s.test(error.message),
+      )
+      assert.equal(wrote(BODY) || wrote(MARKDOWN), false)
+      session(['set', ITEM, '--file', 'body.md', '--force'], bodyRoutes())
+      assert.ok(wrote(BODY))
+    })
+
+    it('matches a raised item however its id is written', () => {
+      raiseIt()
+      session(
+        ['set', ITEM.replaceAll('-', '').toUpperCase(), '--file', 'body.md'],
+        [
+          [`pages update ${ITEM.replaceAll('-', '').toUpperCase()}`, {}],
+          [
+            `pages/${ITEM.replaceAll('-', '').toUpperCase()}`,
+            page(ITEM, 'An item', 'Ready'),
+          ],
+          ...projectRoutes(),
+        ],
+      )
+      assert.ok(wrote('pages update'))
+    })
+
+    it('will not replace the body of a Done item, even one it raised', () => {
+      raiseIt()
+      assert.throws(
+        () => session(['set', ITEM, '--file', 'body.md'], bodyRoutes('Done')),
+        (error) =>
+          error instanceof SessionError &&
+          /"An item" is Done/.test(error.message) &&
+          /--append/.test(error.message) &&
+          /--force/.test(error.message),
+      )
+      assert.equal(wrote(BODY), false)
+      session(['set', ITEM, '--file', 'body.md', '--append'], bodyRoutes('Done'))
+      assert.ok(wrote(MARKDOWN))
+      session(['set', ITEM, '--file', 'body.md', '--force'], bodyRoutes('Done'))
+      assert.ok(wrote(BODY))
+    })
+
+    it('appends to the page body with --append, leaving the rest', () => {
+      session(['pull'])
+      calls = []
+      const { out } = session(
+        ['set', ITEM, '--file', 'body.md', '--append'],
+        bodyRoutes(),
+      )
+      const append = calls.find((call) => call.line.includes(MARKDOWN))
+      assert.deepEqual(JSON.parse(append.args[append.args.indexOf('-d') + 1]), {
+        type: 'insert_content',
+        insert_content: { content: '- New body.', position: { type: 'end' } },
+      })
+      assert.equal(wrote(BODY), false)
+      assert.match(out, /appended body\.md to 7777/i)
+      assert.deepEqual(written(), [
+        `set ${ITEM}: body appended from body.md (sha256 ${NEW})`,
+      ])
+    })
+
+    it('tells two appends from one file apart in the record', () => {
+      session(['pull'])
+      session(['set', ITEM, '--file', 'body.md', '--append'], bodyRoutes())
+      writeFileSync(join(root, 'body.md'), 'Cause found.\n')
+      session(['set', ITEM, '--file', 'body.md', '--append'], bodyRoutes())
+      assert.deepEqual(written(), [
+        `set ${ITEM}: body appended from body.md (sha256 ${NEW})`,
+        `set ${ITEM}: body appended from body.md (sha256 ${print('Cause found.')})`,
+      ])
+    })
+
+    it('says once that Notion did not take an appended body', () => {
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--file', 'body.md', '--append'],
+            [[MARKDOWN, new Error('rate_limited')], ...live('Ready')],
+          ),
+        (error) =>
+          error instanceof SessionError &&
+          error.message === 'Notion did not take the page body (rate_limited)',
+      )
+    })
+
+    it('changes the status and the body in one call', () => {
+      raiseIt()
+      session(
+        ['set', ITEM, '--status', 'Blocked', '--file', 'body.md'],
+        bodyRoutes('Todo'),
+      )
+      assert.ok(wrote(`pages/${ITEM} -X PATCH`))
+      assert.ok(wrote(BODY))
+      assert.deepEqual(written().slice(1), [
+        `set ${ITEM}: Status=Blocked`,
+        `set ${ITEM}: body replaced from body.md (sha256 ${NEW})`,
+      ])
+    })
+
+    it("counts as a change: an In Progress item another session holds is refused", () => {
+      for (const extra of [[], ['--append']]) {
+        calls = []
+        assert.throws(
+          () =>
+            session(
+              ['set', ITEM, '--file', 'body.md', ...extra],
+              bodyRoutes('In Progress'),
+            ),
+          /In Progress.*--force/s,
+        )
+        assert.equal(wrote(BODY) || wrote(MARKDOWN), false)
+      }
+    })
+
+    it('appends to an item this session holds; replacing it needs --force', () => {
+      session(['pull'])
+      session(['start', ITEM], live('Ready'))
+      calls = []
+      session(
+        ['set', ITEM, '--file', 'body.md', '--append'],
+        bodyRoutes('In Progress'),
+      )
+      assert.ok(wrote(MARKDOWN))
+      // Holding an item is not leave to rewrite its acceptance criteria.
+      assert.throws(
+        () =>
+          session(['set', ITEM, '--file', 'body.md'], bodyRoutes('In Progress')),
+        /did not raise it/,
+      )
+      assert.equal(wrote(BODY), false)
+      session(
+        ['set', ITEM, '--file', 'body.md', '--force'],
+        bodyRoutes('In Progress'),
+      )
+      assert.ok(wrote(BODY))
+      // A body edit leaves the item In Progress: the claim stands.
+      const state = JSON.parse(readLocal('session.json'))
+      assert.deepEqual(state.claimed.map((claim) => claim.id), [ITEM])
+      session(['discard', '--force'], [])
+      calls = []
+      session(
+        ['set', ITEM, '--file', 'body.md', '--append', '--force'],
+        bodyRoutes('In Progress'),
+      )
+      assert.ok(wrote(MARKDOWN))
+    })
+
+    it('refuses --append without --file', () => {
+      assert.throws(
+        () => session(['set', ITEM, '--status', 'Ready', '--append'], []),
+        /--append needs --file/,
+      )
+      assert.equal(calls.length, 0)
+    })
+
+    it('refuses an empty file before writing anything', () => {
+      writeFileSync(join(root, 'empty.md'), '\n  \n')
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Ready', '--file', 'empty.md'],
+            bodyRoutes(),
+          ),
+        /empty\.md is empty/,
+      )
+      assert.equal(wrote('-X PATCH') || wrote(BODY), false)
+    })
+
+    it('refuses a file outside the repo before writing anything', () => {
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Ready', '--file', '../x.md'],
+            bodyRoutes(),
+          ),
+        /inside the repo/,
+      )
+      assert.equal(calls.length, 0)
+    })
+
+    it('records the status change when the body write then fails', () => {
+      session(['pull'])
+      calls = []
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Blocked', '--file', 'body.md', '--force'],
+            [[BODY, new Error('rate_limited')], ...live('Todo')],
+          ),
+        /did not take the page body/,
+      )
+      assert.deepEqual(written(), [`set ${ITEM}: Status=Blocked`])
+    })
   })
 })
 
@@ -876,6 +1222,17 @@ describe('learn', () => {
     assert.match(post.line, /--scope acme/)
   })
 
+  it('says so, and records it, when the Board returned no thread id', () => {
+    session(['pull'])
+    const { out } = session(['learn', 'a headline'], [
+      ['board post', RAW('Vercel CLI 66.2.0\nposted\n')],
+    ])
+    assert.match(out, /no thread id.*before posting it again/s)
+    assert.deepEqual(JSON.parse(readLocal('session.json')).written, [
+      'learn (no id returned): a headline',
+    ])
+  })
+
   it('refuses a headline that would not fit an index line', () => {
     assert.throws(() => session(['learn', 'a\nb'], []), /one line/)
   })
@@ -908,6 +1265,22 @@ describe('close', () => {
     assert.match(post.line, /--label state=review/)
     assert.match(post.line, /--label pr=12/)
     assert.equal(existsSync(join(root, 'local', 'session')), false)
+  })
+
+  it('prints the thread id of the handoff it posted', () => {
+    const { out } = session(
+      ['close', '--file', 'local/session/close.md', '--state', 'paused'],
+      [['board post my-thing', { id: 'msg_h2_1' }]],
+    )
+    assert.match(out, /^Posted handoff msg_h2_1$/m)
+  })
+
+  it('says so when the Board returned no thread id for the handoff', () => {
+    const { out } = session(
+      ['close', '--file', 'local/session/close.md', '--state', 'paused'],
+      [['board post my-thing', RAW('posted')]],
+    )
+    assert.match(out, /no thread id.*read the channel back/s)
   })
 
   it('keeps the local reference when the post fails', () => {
@@ -954,6 +1327,7 @@ describe('discard', () => {
     session(['start', READY], [
       [`pages/${READY} -X PATCH`, {}],
       [`pages/${READY}`, page(READY, 'Add the revoke button', 'Ready')],
+      ...projectRoutes(),
     ])
 
   it('removes the local reference without writing anywhere', () => {
@@ -1032,10 +1406,12 @@ describe('what a session wrote', () => {
     session(['start', READY], [
       [`pages/${READY} -X PATCH`, {}],
       [`pages/${READY}`, page(READY, 'Add the revoke button', 'Ready')],
+      ...projectRoutes(),
     ])
     session(['set', READY, '--status', 'In Review', '--pr', 'https://gh.test/4'], [
       [`pages/${READY} -X PATCH`, {}],
       [`pages/${READY}`, page(READY, 'Add the revoke button', 'In Progress')],
+      ...projectRoutes(),
     ])
     session(['raise', 'A new bug'], [
       ['v1/pages', { id: NEW }],
@@ -1125,6 +1501,23 @@ describe('arguments', () => {
 
   it('rejects an unknown option', () => {
     assert.throws(() => session(['pull', '--fast'], []), /unknown option/)
+  })
+
+  it('takes --append only on set, where it means something', () => {
+    writeFileSync(join(root, 'body.md'), 'Body.')
+    for (const argv of [
+      ['raise', 'A bug', '--file', 'body.md', '--append'],
+      ['learn', 'A lesson', '--file', 'body.md', '--append'],
+      ['start', READY, '--append'],
+    ])
+      assert.throws(
+        () => session(argv, []),
+        (error) =>
+          error instanceof SessionError &&
+          /--append is only for set/.test(error.message),
+        argv[0],
+      )
+    assert.equal(calls.length, 0)
   })
 
   it('rejects an item id that is not a Notion id', () => {
@@ -1230,6 +1623,7 @@ describe('closing', () => {
     session(['start', READY], [
       [`pages/${READY} -X PATCH`, {}],
       [`pages/${READY}`, page(READY, 'Add the revoke button', 'Ready')],
+      ...projectRoutes(),
     ])
     writeFileSync(local('close.md'), HANDOFF)
     const { out } = session(
@@ -1420,6 +1814,7 @@ describe('review round two', () => {
   const item = (status, owner) => [
     [`pages/${READY} -X PATCH`, {}],
     [`pages/${READY}`, page(READY, 'Add the revoke button', status, owner)],
+    ...projectRoutes(),
   ]
   const claim = () => {
     session(['pull'])
@@ -1433,6 +1828,35 @@ describe('review round two', () => {
     assert.deepEqual(claimed(), [])
     assert.equal(session(['discard'], []).code, 0)
     assert.equal(existsSync(join(root, 'local', 'session')), false)
+  })
+
+  it('knows its claim when set names the item without dashes', () => {
+    claim()
+    const bare = READY.replaceAll('-', '')
+    const { code } = session(
+      ['set', bare, '--status', 'Ready'],
+      [
+        [`pages/${bare} -X PATCH`, {}],
+        [`pages/${bare}`, page(READY, 'Add the revoke button', 'In Progress')],
+        ...projectRoutes(),
+      ],
+    )
+    assert.equal(code, 0)
+    assert.deepEqual(claimed(), [])
+  })
+
+  it('claims an item once when start names it with and without dashes', () => {
+    claim()
+    const bare = READY.replaceAll('-', '')
+    session(
+      ['start', bare, '--force'],
+      [
+        [`pages/${bare} -X PATCH`, {}],
+        [`pages/${bare}`, page(READY, 'Add the revoke button', 'In Progress')],
+        ...projectRoutes(),
+      ],
+    )
+    assert.equal(claimed().length, 1)
   })
 
   it('lets a session go when its items are no longer In Progress', () => {
@@ -1580,6 +2004,7 @@ describe('review round three', () => {
   const item = (status, owner) => [
     [`pages/${READY} -X PATCH`, {}],
     [`pages/${READY}`, page(READY, 'Add the revoke button', status, owner)],
+    ...projectRoutes(),
   ]
   const patched = () => calls.some((call) => call.line.includes('-X PATCH'))
 

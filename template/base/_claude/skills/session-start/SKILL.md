@@ -21,6 +21,7 @@ node scripts/session.mjs pull
   4. If the user says it left nothing worth recording, set each claimed item to where it stands (`node scripts/session.mjs set <item-id> --status Ready`), then run `node scripts/session.mjs discard`. Setting an item's status releases its claim. `discard` refuses only while a claimed item is still `In Progress` in the backlog, because that locks it against every later session. If `session.json` was unreadable, its claims are lost: `set` sees none and `discard` checks none. Find the dead session's `In Progress` items in the backlog, confirm them with the user, and on their word release each with `node scripts/session.mjs set <item-id> --status Ready --force`.
   5. Pull again.
 - **Exit 1, "JIG_AGENT" or "board.profile":** the session doesn't know who you are. Nothing was fetched or written. Set `JIG_AGENT` to your agent name in your own environment (never in the repo), or delete `board.profile` from `session.config.json`, then pull again. Board posts carry that name.
+- **Exit 1, "is not in the projects database":** the project name did not resolve to a page in the projects database the backlog's Project points to. Nothing was fetched or written. Fix the project name in Notion or in `session.config.json`, then pull again.
 - **Exit 1, anything else:** Notion or the Board did not answer. Stop and tell the user what failed. Do not start work from memory or from the repo alone: without the backlog you cannot know what another session holds.
 
 ## 2. Orient
@@ -81,6 +82,7 @@ Write the plan to `local/session/plan.md`: goal, approach, steps, acceptance cri
 - **Decisions go in `docs/DECISIONS.md`**, in the commit that makes them.
 - **Work you discover but will not do now** becomes a `Triage` item: `node scripts/session.mjs raise "<title>" --file <detail.md>`. It stays there until the owner of the backlog promotes it or agrees you take it (above).
 - **Something only a person can do** (a device check, a secret, a decision): `node scripts/session.mjs raise "<title>" --status Blocked --file <why.md>`. Open the body with the blocker kind (`decision`, `external` or `access`), then who has to act and why.
+- **An item's body is its spec.** Add news to its end with `node scripts/session.mjs set <item-id> --file <body.md> --append`. Replace it (`--file` alone) only on the owner of the backlog's word, with `--force`, after reading it (`ntn pages get <item-id>`).
 - `--file` paths must be inside the repo, and env or credential files are refused. Write drafts under `local/`.
 - **Subagents.** The main thread plans, reviews and integrates. Give well-specified coding tasks to subagents on Opus (`model: "opus"`), and the hard ones (subtle concurrency, data migrations, security, a design with several moving parts) to Fable (`model: "fable"`). Run parallel items in separate worktrees (`isolation: "worktree"`): one item, one branch, one PR. Keep items serial when one depends on another or when they touch the same migrations, schemas or contracts.
 - **One writer.** Only the main thread runs `scripts/session.mjs` or writes to Notion or the Board. Subagents report back; they do not post.

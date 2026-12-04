@@ -8,7 +8,8 @@
 //
 //   node scripts/session.mjs pull
 //   node scripts/session.mjs start <item-id> [--force]
-//   node scripts/session.mjs set <item-id> [--status S] [--pr URL] [--force]
+//   node scripts/session.mjs set <item-id> [--status S] [--pr URL]
+//                                [--file body.md [--append]] [--force]
 //   node scripts/session.mjs raise "<title>" [--status S] [--file body.md]
 //   node scripts/session.mjs learn "<headline>" [--topic word] [--file body.md]
 //   node scripts/session.mjs close --file handoff.md --state <state> [--pr N] [--blocked kind]
@@ -76,7 +77,7 @@ const VALUE_FLAGS = [
   '--state',
   '--blocked',
 ]
-const SWITCHES = ['--force']
+const SWITCHES = ['--force', '--append']
 
 function parseArgs(argv) {
   const positional = []
@@ -311,10 +312,30 @@ function createStores(config, run) {
         ],
         { isWrite: true },
       ),
+    // Replaces the page body. It will not delete a child page or database.
     body(id, markdown) {
       try {
         // One argument: a body that starts with a dash must not read as a flag.
         run('ntn', ['pages', 'update', id, `--content=${markdown}`])
+      } catch (error) {
+        fail(`Notion did not take the page body (${reason(error)})`)
+      }
+    },
+    // Adds to the end of the page body, through the Markdown endpoint `body`
+    // writes with and at the same version, so the text converts the same way.
+    append(id, markdown) {
+      try {
+        run('ntn', [
+          'api',
+          `v1/pages/${id}/markdown`,
+          '-X',
+          'PATCH',
+          '-d',
+          JSON.stringify({
+            type: 'insert_content',
+            insert_content: { content: markdown, position: { type: 'end' } },
+          }),
+        ])
       } catch (error) {
         fail(`Notion did not take the page body (${reason(error)})`)
       }
@@ -374,8 +395,25 @@ function toItem(page) {
     status: properties.Status?.select?.name ?? '',
     droids: droidIds(properties.Owner),
     pr: properties['PR Link']?.url ?? '',
+    project: {
+      ids: (properties.Project?.relation ?? []).map((entry) => entry?.id),
+      name: properties.Project?.select?.name ?? '',
+    },
   }
 }
+
+// Notion writes a page id with or without dashes, in either case.
+const sameId = (a, b) =>
+  typeof a === 'string' &&
+  typeof b === 'string' &&
+  a.replaceAll('-', '').toLowerCase() === b.replaceAll('-', '').toLowerCase()
+
+// The backlog is shared by every project, so being in it is not enough: the
+// item's Project has to be this one, as a relation or as a select.
+const isInProject = (item, project) =>
+  project.value.relation
+    ? item.project.ids.some((id) => sameId(id, project.value.relation[0].id))
+    : item.project.name === project.value.select.name
 
 // The page ids in a relation value. They go into an API path, so anything
 // that is not an id is dropped.
@@ -712,6 +750,36 @@ function pull({ dir, config, stores, now, log }) {
   return 0
 }
 
+// The live item, refused unless it is this project's: in the backlog the
+// config names, and filed under the project it names. --force never covers
+// another project's item.
+function ownItem(id, config, stores) {
+  const item = stores.item(id)
+  if (!sameId(item.dataSource, config.backlog.dataSource))
+    fail(`"${item.name}" is not in this project's backlog`)
+  if (!item.project.ids.length && !item.project.name)
+    fail(
+      `"${item.name}" has no project, so it is not filed under ${config.backlog.project}: set its Project in Notion first`,
+    )
+  if (!isInProject(item, stores.project()))
+    fail(
+      `"${item.name}" belongs to another project, not ${config.backlog.project}: change it from that project's session`,
+    )
+  return item
+}
+
+// Whether this session raised the item: its spec is then this session's own.
+const isRaisedHere = (state, id) =>
+  (state?.written ?? []).some(
+    (entry) =>
+      typeof entry === 'string' &&
+      entry.startsWith('raise ') &&
+      sameId(entry.slice('raise '.length).split(':')[0], id),
+  )
+
+const fingerprint = (text) =>
+  createHash('sha256').update(text).digest('hex').slice(0, 8)
+
 function start({ dir, config, stores, log }, [rawId], flags) {
   const id = pageId(rawId, 'start')
   requireState(dir)
@@ -719,9 +787,7 @@ function start({ dir, config, stores, log }, [rawId], flags) {
   // since the pull. In Progress is the lock. The check and the write are two
   // calls, so two sessions starting the same item within the same second can
   // both succeed; one session per project is the norm that makes this enough.
-  const item = stores.item(id)
-  if (item.dataSource !== config.backlog.dataSource)
-    fail(`"${item.name}" is not in this project's backlog`)
+  const item = ownItem(id, config, stores)
   // --force takes over another session's lock and nothing else: an item that
   // waits on a person, or is not yet agreed, is made Ready first.
   if (item.status === 'In Progress' && !flags.force)
@@ -734,48 +800,89 @@ function start({ dir, config, stores, log }, [rawId], flags) {
     )
   stores.update(id, { Status: select('In Progress') })
   record(dir, `start ${id}: ${item.name}`, (state) => {
-    if (!state.claimed.some((claim) => claim.id === id))
+    if (!state.claimed.some((claim) => sameId(claim.id, id)))
       state.claimed.push({ id, name: item.name })
   })
   log(`Started "${item.name}".`)
   return 0
 }
 
-function set({ dir, config, stores, log }, [rawId], flags) {
+function set({ root, dir, config, stores, log }, [rawId], flags) {
   const id = pageId(rawId, 'set')
   if (flags.status === 'In Progress')
     fail('In Progress is the lock: take it with `start`, which checks it first')
+  if (flags.append && !flags.file) fail('--append needs --file <body.md>')
   const changes = [
     flags.status && ['Status', oneOf(flags.status, STATUSES, 'status')],
     flags.pr && ['PR Link', flags.pr],
   ].filter(Boolean)
-  if (changes.length === 0) fail('set needs at least one of --status, --pr')
-  const item = stores.item(id)
-  if (item.dataSource !== config.backlog.dataSource)
-    fail(`"${item.name}" is not in this project's backlog`)
+  if (changes.length === 0 && !flags.file)
+    fail('set needs at least one of --status, --pr, --file')
+  // Read before any write: a bad file changes nothing.
+  const body = flags.file && readText(root, flags.file)
+  if (flags.file && !body)
+    fail(`${flags.file} is empty: nothing to write to the page body`)
+  const item = ownItem(id, config, stores)
   // Changing an In Progress item releases the lock, so only the session that
-  // holds it does that without the owner of the backlog's word.
-  const ours = loadState(dir)?.claimed.some((claim) => claim.id === id)
+  // holds it does that without the owner of the backlog's word. A body edit
+  // counts as a change: the holder may be rewriting that page.
+  const state = loadState(dir)
+  const ours = state?.claimed.some((claim) => sameId(claim.id, id))
   if (item.status === 'In Progress' && !ours && !flags.force)
     fail(
       `"${item.name}" is In Progress and this session does not hold it. Release it only on the owner of the backlog's word, with \`set --force\`; to take it over, use \`start --force\`.`,
     )
-  stores.update(
-    id,
-    Object.fromEntries(
-      changes.map(([name, value]) => [
-        name,
-        name === 'PR Link' ? { url: value } : select(value),
-      ]),
-    ),
-  )
-  const summary = changes.map(([name, value]) => `${name}=${value}`).join(', ')
-  // A status change takes the item out of In Progress, so the claim is over.
-  record(dir, `set ${id}: ${summary}`, (state) => {
-    if (flags.status)
-      state.claimed = state.claimed.filter((claim) => claim.id !== id)
-  })
-  log(`Updated ${id}: ${summary}.`)
+  // Replacing a body rewrites the spec and its acceptance criteria, which are
+  // the owner of the backlog's: only the session that raised the item does
+  // that unasked. Appending news never needs leave. A Done item's body is the
+  // record of what was done, so nothing replaces it unasked.
+  if (body && !flags.append && !flags.force) {
+    if (item.status === 'Done')
+      fail(
+        `"${item.name}" is Done: its body is the record of what was done. Add to it with --append, or replace it only on the owner of the backlog's word, with \`set --force\`.`,
+      )
+    if (!isRaisedHere(state, id))
+      fail(
+        `Replacing the body of "${item.name}" rewrites its spec, and this session did not raise it. Add news with --append, or replace it only on the owner of the backlog's word, with \`set --force\`.`,
+      )
+  }
+  if (changes.length > 0) {
+    stores.update(
+      id,
+      Object.fromEntries(
+        changes.map(([name, value]) => [
+          name,
+          name === 'PR Link' ? { url: value } : select(value),
+        ]),
+      ),
+    )
+    const summary = changes
+      .map(([name, value]) => `${name}=${value}`)
+      .join(', ')
+    // A status change takes the item out of In Progress, so the claim is over.
+    record(dir, `set ${id}: ${summary}`, (state) => {
+      if (flags.status)
+        state.claimed = state.claimed.filter((claim) => !sameId(claim.id, id))
+    })
+    log(`Updated ${id}: ${summary}.`)
+  }
+  // Recorded on its own, after the properties: if this write fails, the
+  // record still shows the one before it.
+  if (body) {
+    if (flags.append) stores.append(id, body)
+    else stores.body(id, body)
+    const how = flags.append ? 'appended' : 'replaced'
+    // The fingerprint tells two writes from the same file apart.
+    record(
+      dir,
+      `set ${id}: body ${how} from ${flags.file} (sha256 ${fingerprint(body)})`,
+    )
+    log(
+      flags.append
+        ? `Appended ${flags.file} to ${id}'s body.`
+        : `Replaced the body of ${id} with ${flags.file}.`,
+    )
+  }
   return 0
 }
 
@@ -811,8 +918,12 @@ function learn({ root, dir, stores, log }, [headline], flags) {
     ...(flags.topic && { topic: flags.topic }),
   })
   const id = postedId(posted)
-  record(dir, `learn ${id}: ${headline}`)
-  log(`Posted learning ${id}`.trim())
+  record(dir, `learn ${id || '(no id returned)'}: ${headline}`)
+  if (id) log(`Posted learning ${id}`)
+  else
+    log(
+      'Posted learning, but the Board returned no thread id: read the channel back before posting it again.',
+    )
   return 0
 }
 
@@ -847,7 +958,12 @@ function close({ root, dir, stores, log }, _positional, flags) {
   })
   // Only now: a failed post above has thrown and left the reference in place.
   rmSync(dir, { recursive: true, force: true })
-  log(`Posted handoff ${postedId(posted)}`.trim())
+  const id = postedId(posted)
+  if (id) log(`Posted handoff ${id}`)
+  else
+    log(
+      'Posted handoff, but the Board returned no thread id: read the channel back before posting it again.',
+    )
   log('Removed local/session/.')
   if (locked === undefined)
     log('Could not check whether claimed items are still In Progress.')
@@ -862,6 +978,9 @@ function close({ root, dir, stores, log }, _positional, flags) {
       log(
         `  node scripts/session.mjs set ${item.id} --status <Ready|Blocked|In Review> --force`,
       )
+    log(
+      "If set says one belongs to another project, release it from that project's session.",
+    )
   }
   return 0
 }
@@ -931,6 +1050,8 @@ export function main(
   if (!COMMANDS.includes(command))
     fail(`usage: session.mjs <${COMMANDS.join('|')}> — see the file header`)
   const { positional, flags } = parseArgs(rest)
+  if (flags.append && command !== 'set')
+    fail('--append is only for set, where it adds --file to an item body')
   const dir = join(root, 'local', 'session')
   if (command === 'discard')
     return discard({ root, dir, run, log }, positional, flags)

@@ -62,15 +62,19 @@ Show the user the backlog changes, the new items, the learnings, any `docs/LEARN
 If there is a `docs/LEARNINGS.md` entry, add it and commit it to the branch first. Then Notion and learnings, and the handoff last:
 
 ```bash
-node scripts/session.mjs set <item-id> --status "<status>" [--pr <url>]
+node scripts/session.mjs set <item-id> --status "<status>" [--pr <url>] [--file <body.md> [--append]]
 node scripts/session.mjs raise "<title>" [--status Blocked] [--file <detail.md>]
 node scripts/session.mjs learn "<headline>" [--topic <word>] [--file <fix.md>]
 node scripts/session.mjs close --file local/session/close.md --state <state> [--pr <n>] [--blocked <kind>]
 ```
 
+To add news to an item's body, use `--append`. Without it, `--file` replaces the body, which holds the item's spec and acceptance criteria: do that only for an item this session raised, or on the owner of the backlog's word, with `--force`.
+
+`learn` and `close` print the Board thread id each post made, and `learn` records it in `local/session/session.json`. If one says the Board returned no id, read the channel back before posting again.
+
 `close` posts the handoff and then removes `local/session/`. It runs last because it destroys the reference the other commands were drafted from.
 
-`close` also lists any claimed item it is leaving `In Progress`, with the command to release each. If it names one you did not mean to keep, run that command with the status it stands at: `node scripts/session.mjs set <item-id> --status <Ready|Blocked|In Review> --force`. `local/session/` is gone, so `set` no longer sees the claim; these were this session's own claims, so `--force` is right.
+`close` also lists any claimed item it is leaving `In Progress`, with the command to release each. If it names one you did not mean to keep, run that command with the status it stands at: `node scripts/session.mjs set <item-id> --status <Ready|Blocked|In Review> --force`. `local/session/` is gone, so `set` no longer sees the claim; these were this session's own claims, so `--force` is right. If `set` says the item belongs to another project, release it from that project's session. If `set` cannot resolve the project name, fix the name in `session.config.json` or change the item's status in the Notion UI.
 
 If any command fails, stop. Do not run `close`, and do not delete `local/session/` by hand. Tell the user exactly what was written and what was not. Every write that succeeded is recorded in `local/session/session.json`, so the next `/session-start` can finish the job without repeating any. Running the same `learn` or `close` again is safe: the Board posts identical text once.
 
