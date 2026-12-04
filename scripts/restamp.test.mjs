@@ -222,6 +222,7 @@ describe('ownership', () => {
       'scripts/session.mjs',
       '.claude/skills/session-start/SKILL.md',
       '.claude/skills/session-end/SKILL.md',
+      '.node-version',
     ])
       assert.equal(classify(path), 'owned', path)
     for (const path of [
@@ -389,6 +390,14 @@ describe('re-stamp', () => {
     assert.deepEqual(record.flavors, ['tui-bun'])
     assert.deepEqual(record.layers, ['ci', 'public'])
     assert.match(restampOk(dir), /nothing to do/)
+  })
+
+  it('gives an older pnpm project the Node pin it lacks', () => {
+    const dir = stamp(PNPM)
+    rmSync(join(dir, '.node-version'))
+    const report = applyOk(dir)
+    assert.match(report, /create +\.node-version/)
+    assert.equal(read(dir, '.node-version'), '26\n')
   })
 
   it('lets explicit flags change a recorded composition', () => {

@@ -13,6 +13,8 @@
 // jig no longer ships is removed. Fix these in the jig, never in a project.
 export const OWNED = [
   '.jig.json',
+  // The Node major: the jig moves every project to the current LTS.
+  '.node-version',
   'CLAUDE.md',
   'docs/STANDARDS.md',
   'docs/SWIFT.md',

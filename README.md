@@ -28,7 +28,7 @@ node scripts/restamp.mjs ../my-thing            # dry run: report only
 node scripts/restamp.mjs ../my-thing --apply    # write what the jig owns
 ```
 
-- **Jig-owned files are replaced whole**: `docs/STANDARDS.md`, `scripts/session.mjs`, the two session commands, and the rest of the owned list.
+- **Jig-owned files are replaced whole**: `docs/STANDARDS.md`, `scripts/session.mjs`, the two session commands, `.node-version` (so a Node bump in the jig reaches every project), and the rest of the owned list.
 - **Shared files are never written**: root `package.json`, `lefthook.yml`, `tsconfig.base.json`, the ESLint, Prettier and commitlint configs, `.gitignore`, workflows. The report shows how each differs from today's jig, for a person or an agent to merge.
 - **Project files are never touched**: `AGENTS.md`, `DEVIATIONS.md`, `docs/DECISIONS.md`, `session.config.json`, everything under `apps/` and `packages/`. The one exception is a listed migration, a change the new jig-owned scripts need (today: `board.profile` leaves `session.config.json`).
 

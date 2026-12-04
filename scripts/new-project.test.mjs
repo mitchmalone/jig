@@ -195,6 +195,85 @@ describe('composition', () => {
   })
 })
 
+describe('node version', () => {
+  // One file names the Node major: the jig owns it, so a re-stamp moves
+  // every project. engines and CI follow it rather than repeating a number.
+  const NODE = '26'
+
+  it('pins the stamp to the current LTS in .node-version', () => {
+    const dir = stampOk('my-thing', PNPM)
+    assert.equal(read(dir, '.node-version'), `${NODE}\n`)
+    assert.equal(
+      JSON.parse(read(dir, 'package.json')).engines.node,
+      `>=${NODE}`,
+    )
+  })
+
+  it('has CI read the version from .node-version', () => {
+    const dir = stampOk('my-thing', PNPM)
+    const workflow = read(dir, '.github/workflows/verify.yml')
+    assert.match(workflow, /node-version-file: \.node-version/)
+    assert.doesNotMatch(workflow, /node-version: /)
+  })
+
+  it('types every package against the same Node major', () => {
+    const dir = stampOk('my-thing', PNPM)
+    const pins = files(dir)
+      .filter((path) => path.endsWith('package.json'))
+      .flatMap((path) => {
+        const manifest = JSON.parse(readFileSync(path, 'utf8'))
+        return [manifest.dependencies, manifest.devDependencies]
+          .map((deps) => deps?.['@types/node'])
+          .filter(Boolean)
+      })
+    assert.ok(pins.length > 0)
+    for (const pin of pins) assert.equal(pin, `^${NODE}.0.0`)
+  })
+
+  it(
+    'pins the Swift stamp too: its tooling runs on Node',
+    { skip: !isMac },
+    () => {
+      const dir = stampOk('my-thing', SWIFT)
+      assert.equal(read(dir, '.node-version'), `${NODE}\n`)
+      assert.equal(
+        JSON.parse(read(dir, 'package.json')).engines.node,
+        `>=${NODE}`,
+      )
+    },
+  )
+
+  it('pins Node in a Bun stamp too: scripts/session.mjs runs on Node', () => {
+    const dir = stampOk('my-thing', BUN)
+    assert.equal(read(dir, '.node-version'), `${NODE}\n`)
+    const workflow = read(dir, '.github/workflows/verify.yml')
+    assert.match(workflow, /setup-bun/)
+    assert.match(workflow, /node-version-file: \.node-version/)
+    assert.doesNotMatch(workflow, /node-version: /)
+  })
+
+  it('pins every app Vercel builds to the Node major', () => {
+    // Vercel ignores .node-version: engines.node in the manifest it builds
+    // from overrides the project's Node setting.
+    const dir = stampOk('my-thing', PNPM)
+    for (const app of ['apps/www', 'apps/web', 'apps/api']) {
+      const manifest = JSON.parse(read(dir, `${app}/package.json`))
+      assert.equal(manifest.engines?.node, `${NODE}.x`, app)
+    }
+  })
+
+  it('runs the jig itself on the Node it stamps', () => {
+    assert.equal(read(jigRoot, '.node-version'), `${NODE}\n`)
+    assert.equal(
+      JSON.parse(read(jigRoot, 'package.json')).engines.node,
+      `>=${NODE}`,
+    )
+    const workflow = read(jigRoot, '.github/workflows/verify.yml')
+    assert.match(workflow, /node-version-file: \.node-version/)
+    assert.doesNotMatch(workflow, /node-version: /)
+  })
+})
+
 describe('deploy topology', () => {
   it('stamps web and api as services of one Vercel project', () => {
     const dir = stampOk('my-thing', PNPM)
