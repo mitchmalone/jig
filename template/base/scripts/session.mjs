@@ -755,7 +755,7 @@ function pull({ dir, config, stores, now, log }) {
 // another project's item.
 function ownItem(id, config, stores) {
   const item = stores.item(id)
-  if (item.dataSource !== config.backlog.dataSource)
+  if (!sameId(item.dataSource, config.backlog.dataSource))
     fail(`"${item.name}" is not in this project's backlog`)
   if (!isInProject(item, stores.project()))
     fail(
@@ -823,7 +823,7 @@ function set({ root, dir, config, stores, log }, [rawId], flags) {
   // holds it does that without the owner of the backlog's word. A body edit
   // counts as a change: the holder may be rewriting that page.
   const state = loadState(dir)
-  const ours = state?.claimed.some((claim) => claim.id === id)
+  const ours = state?.claimed.some((claim) => sameId(claim.id, id))
   if (item.status === 'In Progress' && !ours && !flags.force)
     fail(
       `"${item.name}" is In Progress and this session does not hold it. Release it only on the owner of the backlog's word, with \`set --force\`; to take it over, use \`start --force\`.`,
@@ -858,7 +858,7 @@ function set({ root, dir, config, stores, log }, [rawId], flags) {
     // A status change takes the item out of In Progress, so the claim is over.
     record(dir, `set ${id}: ${summary}`, (state) => {
       if (flags.status)
-        state.claimed = state.claimed.filter((claim) => claim.id !== id)
+        state.claimed = state.claimed.filter((claim) => !sameId(claim.id, id))
     })
     log(`Updated ${id}: ${summary}.`)
   }
@@ -974,6 +974,9 @@ function close({ root, dir, stores, log }, _positional, flags) {
       log(
         `  node scripts/session.mjs set ${item.id} --status <Ready|Blocked|In Review> --force`,
       )
+    log(
+      "If set says one belongs to another project, release it from that project's session.",
+    )
   }
   return 0
 }

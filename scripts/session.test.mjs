@@ -1822,6 +1822,21 @@ describe('review round two', () => {
     assert.equal(existsSync(join(root, 'local', 'session')), false)
   })
 
+  it('knows its claim when set names the item without dashes', () => {
+    claim()
+    const bare = READY.replaceAll('-', '')
+    const { code } = session(
+      ['set', bare, '--status', 'Ready'],
+      [
+        [`pages/${bare} -X PATCH`, {}],
+        [`pages/${bare}`, page(READY, 'Add the revoke button', 'In Progress')],
+        ...projectRoutes(),
+      ],
+    )
+    assert.equal(code, 0)
+    assert.deepEqual(claimed(), [])
+  })
+
   it('lets a session go when its items are no longer In Progress', () => {
     claim()
     // Someone moved it in Notion; the local record still lists the claim.
