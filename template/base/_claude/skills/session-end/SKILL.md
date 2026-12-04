@@ -74,7 +74,7 @@ To add news to an item's body, use `--append`. Without it, `--file` replaces the
 
 `close` posts the handoff and then removes `local/session/`. It runs last because it destroys the reference the other commands were drafted from.
 
-`close` also lists any claimed item it is leaving `In Progress`, with the command to release each. If it names one you did not mean to keep, run that command with the status it stands at: `node scripts/session.mjs set <item-id> --status <Ready|Blocked|In Review> --force`. `local/session/` is gone, so `set` no longer sees the claim; these were this session's own claims, so `--force` is right. If `set` says the item belongs to another project, release it from that project's session.
+`close` also lists any claimed item it is leaving `In Progress`, with the command to release each. If it names one you did not mean to keep, run that command with the status it stands at: `node scripts/session.mjs set <item-id> --status <Ready|Blocked|In Review> --force`. `local/session/` is gone, so `set` no longer sees the claim; these were this session's own claims, so `--force` is right. If `set` says the item belongs to another project, release it from that project's session. If `set` cannot resolve the project name, fix the name in `session.config.json` or change the item's status in the Notion UI.
 
 If any command fails, stop. Do not run `close`, and do not delete `local/session/` by hand. Tell the user exactly what was written and what was not. Every write that succeeded is recorded in `local/session/session.json`, so the next `/session-start` can finish the job without repeating any. Running the same `learn` or `close` again is safe: the Board posts identical text once.
 

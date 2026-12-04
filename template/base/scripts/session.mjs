@@ -757,6 +757,10 @@ function ownItem(id, config, stores) {
   const item = stores.item(id)
   if (!sameId(item.dataSource, config.backlog.dataSource))
     fail(`"${item.name}" is not in this project's backlog`)
+  if (!item.project.ids.length && !item.project.name)
+    fail(
+      `"${item.name}" has no project, so it is not filed under ${config.backlog.project}: set its Project in Notion first`,
+    )
   if (!isInProject(item, stores.project()))
     fail(
       `"${item.name}" belongs to another project, not ${config.backlog.project}: change it from that project's session`,
@@ -796,7 +800,7 @@ function start({ dir, config, stores, log }, [rawId], flags) {
     )
   stores.update(id, { Status: select('In Progress') })
   record(dir, `start ${id}: ${item.name}`, (state) => {
-    if (!state.claimed.some((claim) => claim.id === id))
+    if (!state.claimed.some((claim) => sameId(claim.id, id)))
       state.claimed.push({ id, name: item.name })
   })
   log(`Started "${item.name}".`)

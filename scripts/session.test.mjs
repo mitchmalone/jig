@@ -854,7 +854,15 @@ describe('set', () => {
             ['set', ITEM, '--status', 'Blocked'],
             elsewhere(RELATION_SCHEMA, { type: 'relation', relation: [] }),
           ),
-        /belongs to another project/,
+        /"Their item" has no project, so it is not filed under My Thing/,
+      )
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Blocked'],
+            elsewhere(SELECT_SCHEMA, { type: 'select', select: null }),
+          ),
+        /"Their item" has no project/,
       )
     })
 
@@ -1835,6 +1843,20 @@ describe('review round two', () => {
     )
     assert.equal(code, 0)
     assert.deepEqual(claimed(), [])
+  })
+
+  it('claims an item once when start names it with and without dashes', () => {
+    claim()
+    const bare = READY.replaceAll('-', '')
+    session(
+      ['start', bare, '--force'],
+      [
+        [`pages/${bare} -X PATCH`, {}],
+        [`pages/${bare}`, page(READY, 'Add the revoke button', 'In Progress')],
+        ...projectRoutes(),
+      ],
+    )
+    assert.equal(claimed().length, 1)
   })
 
   it('lets a session go when its items are no longer In Progress', () => {
