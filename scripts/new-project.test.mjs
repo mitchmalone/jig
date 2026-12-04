@@ -134,6 +134,7 @@ describe('composition', () => {
     assert.doesNotMatch(hooks, /pnpm/)
     assert.match(read(dir, '.lefthook/gitleaks.yml'), /gitleaks/)
     assert.deepEqual(readdirSync(join(dir, '.github/workflows')).sort(), [
+      'gitleaks.yml',
       'release.yml',
       'verify.yml',
     ])
@@ -143,13 +144,36 @@ describe('composition', () => {
   it('only adds gitleaks with the public layer', () => {
     const dir = stampOk('my-thing', ['--flavors', 'web-vite'])
     assert.equal(existsSync(join(dir, '.lefthook')), false)
+    assert.equal(existsSync(join(dir, '.github/workflows/gitleaks.yml')), false)
+  })
+
+  it('runs gitleaks in CI with the public layer, with or without ci', () => {
+    for (const layers of ['public', 'ci,public']) {
+      const dir = stampOk('my-thing', [
+        '--flavors',
+        'web-vite',
+        '--layers',
+        layers,
+      ])
+      const workflow = read(dir, '.github/workflows/gitleaks.yml')
+      // The whole history, not just the tip: a secret removed in a later
+      // commit is still in the repo.
+      assert.match(workflow, /fetch-depth: 0/)
+      assert.match(workflow, /gitleaks git .*--redact/)
+      // The CLI from a pinned, checksummed release: gitleaks-action needs a
+      // paid license for organization repos.
+      assert.doesNotMatch(workflow, /gitleaks\/gitleaks-action/)
+      assert.match(workflow, /GITLEAKS_VERSION: \d+\.\d+\.\d+/)
+      assert.match(workflow, /sha256sum --check/)
+    }
   })
 
   it('stamps desktop-swift with the public layer', { skip: !isMac }, () => {
     const dir = stampOk('my-thing', SWIFT)
     assert.match(read(dir, 'lefthook.yml'), /swift-format/)
     assert.match(read(dir, '.lefthook/gitleaks.yml'), /gitleaks/)
-    assert.deepEqual(readdirSync(join(dir, '.github/workflows')), [
+    assert.deepEqual(readdirSync(join(dir, '.github/workflows')).sort(), [
+      'gitleaks.yml',
       'release.yml',
     ])
   })

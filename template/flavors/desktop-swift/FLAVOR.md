@@ -6,4 +6,4 @@ The pnpm root is kept purely as the gate runner (lefthook, commitlint, prettier 
 
 Prerequisites: Xcode (swift-format ships with it) and `brew bundle` for XcodeGen. Signing is environment-driven: `export DEVELOPMENT_TEAM=XXXXXXXXXX` in a gitignored `.envrc` (direnv; start from `.envrc.example`) signs local builds automatically; without it the build is unsigned, which is what CI does.
 
-Does not compose with the `ci` layer (the pre-push hook is the gate; macOS runners are for releases only) or with `tui-bun` (Bun toolchain swap) — one toolchain per repo. Composes with `public`: gitleaks arrives as a lefthook fragment and the release workflow is a scaffold to replace with the archive/notarize build.
+Does not compose with the `ci` layer (the pre-push hook is the gate; macOS runners are for releases only) or with `tui-bun` (Bun toolchain swap) — one toolchain per repo. Composes with `public`: gitleaks arrives as a lefthook fragment plus its own Linux CI workflow (the one exception to no CI here: it needs no Swift toolchain), and the release workflow is a scaffold to replace with the archive/notarize build.
