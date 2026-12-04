@@ -2,6 +2,30 @@
 
 Append-only, newest first. Decision, context, reasoning. Decided once — don't relitigate.
 
+## 2026-12-05 — Ports come from a registry in the jig: one block of ten per project, 13000–14999; dev servers listen beyond loopback
+
+Decision: `ports.json` at the jig root is the port registry. Each stamp takes the next free block of ten in 13000–14999 (`+0` www, `+1` web, `+2` api, the rest the project's), writes it into the dev servers, the stamped `AGENTS.md` and `.jig.json` (`portBase`), and adds `{ "base": n }` to `ports.json` (the main worktree's, from a linked one) for the person stamping to commit in the jig. `--port-base` picks the block and is refused on overlap; a name already registered gets its block back. Ports projects picked by hand before the registry are `{ "ports": [...] }` entries, never reallocated. A re-stamp never allocates or writes the registry. Dev servers bind `${DEV_HOST:-0.0.0.0}` and admit only the stamping user's tailnet's MagicDNS names (`--tailnet`, else `JIG_TAILNET`, else `tailscale status`; with none, no `ts.net` name).
+
+Reasoning:
+
+- **A committed registry, not a hash of the name.** A derived port collides silently; a registry turns a collision into a refusal at stamp time, in the one place every stamp passes through.
+- **Blocks of ten in 13000–14999.** Ten fits the three servers plus a proxy, Storybook or an end-to-end copy (Wriker uses seven). The range sits above the dev defaults projects pick by hand and below every OS's ephemeral range: 200 blocks, widened by editing `range`.
+- **Every stamp gets a block**, servers or not: a CLI grows an API later.
+- **One tailnet, never all of `ts.net`.** Every tailnet's Funnel serves public pages at `ts.net` names, so admitting `**.ts.net` as an Origin would let a stranger's page read the dev server.
+- **`DEV_HOST`, not `HOST`**: tcsh and some CI images set `HOST` to the hostname.
+
+Costs:
+
+- `0.0.0.0` exposes every stamped dev server to whatever network the machine joins, not just the Tailnet, and Next and Vite serve source. Accepted for one owner on a home network; the stamped `AGENTS.md` says to start with `DEV_HOST=127.0.0.1` on an untrusted one.
+- The registry line is a second commit in the jig, and an uncommitted line can be handed out again. The write re-reads the registry, which narrows the race between two stamps on one machine to the moment of writing but does not close it (there is no lock), and does nothing across clones.
+- Projects stamped earlier keep their ports until moved by hand.
+
+Triggers:
+
+- Flip the default bind to loopback when a second person stamps from the jig, or a dev server leaks something worth protecting.
+- Allocate Tauri's dev port (its scaffold fixes 1420) at the next Tauri stamp.
+- Check at re-stamp that the recorded block is still the project's when a fork or a second owner shares the registry.
+
 ## 2026-12-05 — A re-stamp that changes the composition adds the new parts' files and names what the dropped parts left
 
 Decision: when `--flavors` or `--layers` differ from `.jig.json`, `scripts/restamp.mjs` also stamps the recorded composition from the same jig and compares the two file sets. A file only the new one has is created where the repo has nothing at that path, whatever its owner, but never into an app or package directory the repo already has. A file only the recorded one has is removed when jig-owned, under the usual refusals; anything else it left, and its `package.json` scripts and dependencies, is listed and never deleted. A recorded composition that can't be stamped stops the re-stamp; the fix is to edit `.jig.json` by hand. `--apply` refuses, `--force` or not, a write through a symlinked directory that leads outside the repo, and without `--force` one through a symlinked directory inside it.
@@ -39,6 +63,7 @@ The `public` layer ships `.github/workflows/gitleaks.yml` beside its lefthook fr
 ||||||| parent of 1563767 (feat(template): move to node 26 via a jig-owned .node-version)
 ||||||| parent of abf041f (feat(session): set --file replaces or appends an item body)
 ||||||| parent of cd76e2f (fix(restamp): add and drop files when the composition changes)
+||||||| parent of 03d38ba (feat(ports): allocate a port block per project at stamp)
 
 ## 2026-11-27 — Reconciliation is a re-stamp: `scripts/restamp.mjs`, file ownership in one list, the stamp recorded in `.jig.json`
 

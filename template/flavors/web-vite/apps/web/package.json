@@ -6,7 +6,7 @@
     "node": "26.x"
   },
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --host ${DEV_HOST:-0.0.0.0}",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

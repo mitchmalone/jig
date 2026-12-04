@@ -162,6 +162,13 @@ for (const name of selected) {
       `smoke-${name}`,
       '--dir',
       dir,
+      // A smoke stamp is not a project: its block stays out of the jig's.
+      '--registry',
+      join(scratch, 'ports.json'),
+      // A fixed tailnet: the gate formats and typechecks the lines it adds,
+      // and never depends on this machine's tailscale.
+      '--tailnet',
+      'smoke-tailnet',
       '--verify',
       ...args,
     ]) &&

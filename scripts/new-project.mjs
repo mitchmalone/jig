@@ -5,12 +5,24 @@
 //     [--flavors www-next,api-hono] [--layers ci,public] \
 //     [--title "My Thing"] [--author "Name"] \
 //     [--bundle-id com.example.my-thing] [--no-git] [--verify] \
-//     [--board-scope team] [--backlog notion-data-source-id]
+//     [--board-scope team] [--backlog notion-data-source-id] \
+//     [--port-base 13500] [--registry path/to/ports.json] [--no-ports] \
+//     [--tailnet tail1234.ts.net]
+//
+// Each project gets a block of local ports from the jig's port registry
+// (ports.json; the main worktree's when this jig is a linked worktree): the
+// next free one, or --port-base. The stamp records the new block there, and
+// the person stamping commits it in the jig. --registry points elsewhere
+// (tests, smoke stamps); --no-ports stamps without a block (a re-stamp's
+// reference for a repo stamped before the registry).
+//
+// Dev servers admit MagicDNS names of one tailnet only: --tailnet, else
+// JIG_TAILNET (empty for none), else `tailscale status`, else none.
 //
 // Compose order: base → flavors → layers (later files overwrite earlier).
 // Bringing an existing project to a later jig is scripts/restamp.mjs.
 // Zero dependencies; bare Node.
-import { execSync } from 'node:child_process'
+import { execSync, spawnSync } from 'node:child_process'
 import {
   cpSync,
   existsSync,
@@ -26,6 +38,8 @@ import {
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withoutRepoGitEnv } from './git-env.mjs'
+import { claimBlock, readRegistry, recordBlock } from './ports.mjs'
+import { resolveTailnet } from './tailnet.mjs'
 import { xcodeStatus } from './xcode-status.mjs'
 
 const jigRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -37,7 +51,13 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const args = { flavors: [], layers: [], git: true, verify: false }
+  const args = {
+    flavors: [],
+    layers: [],
+    git: true,
+    verify: false,
+    ports: true,
+  }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     const value = () => argv[++i] ?? fail(`${arg} needs a value`)
@@ -52,6 +72,13 @@ function parseArgs(argv) {
     else if (arg === '--bundle-id') args.bundleId = value()
     else if (arg === '--board-scope') args.boardScope = value()
     else if (arg === '--backlog') args.backlog = value()
+    else if (arg === '--port-base') {
+      // Digits only: Number() would also take 1e4, 0x32c8 and 13000.0.
+      const base = value()
+      args.portBase = /^\d+$/.test(base) ? Number(base) : Number.NaN
+    } else if (arg === '--registry') args.registry = value()
+    else if (arg === '--no-ports') args.ports = false
+    else if (arg === '--tailnet') args.tailnet = value()
     else if (arg === '--no-git') args.git = false
     else if (arg === '--verify') args.verify = true
     else fail(`unknown argument: ${arg}`)
@@ -108,7 +135,9 @@ for (const layer of args.layers)
     fail(`unknown layer "${layer}" (have: ${available('layers').join(', ')})`)
 
 const target = resolve(args.dir ?? args.name)
-if (existsSync(target) && readdirSync(target).length > 0)
+// An empty directory the user made is theirs: a failed stamp empties it.
+const targetExisted = existsSync(target)
+if (targetExisted && readdirSync(target).length > 0)
   fail(`target directory is not empty: ${target}`)
 
 const author =
@@ -155,6 +184,143 @@ if (args.verify && toolchain === 'swift') {
   if (!xcode.ok) fail(`--verify on a Swift stamp needs Xcode. ${xcode.reason}`)
 }
 
+// --- ports -----------------------------------------------------------------
+
+// Where each dev server sits in the project's block. The rest of the block is
+// the project's for anything else it runs locally.
+const PORT_SLOTS = [
+  { slot: 'www', offset: 0, flavor: 'www-next', server: 'Next' },
+  { slot: 'web', offset: 1, flavor: 'web-vite', server: 'Vite' },
+  { slot: 'api', offset: 2, flavor: 'api-hono', server: 'Hono' },
+]
+// The frameworks' own defaults, for a stamp without a block.
+const DEFAULT_PORTS = { www: 3000, web: 5173, api: 8787 }
+
+if (!args.ports && args.portBase !== undefined)
+  fail('--port-base and --no-ports contradict each other')
+if (!args.ports && args.registry !== undefined)
+  console.warn('warning: --no-ports ignores --registry: no block is recorded')
+// The jig whose ports.json is the registry. A linked worktree's copy is its
+// branch's, stale once main records another stamp, so a stamp run from one
+// uses the main worktree's. A jig outside git (or a bare one) uses its own.
+const registryRoot = (() => {
+  if (args.registry !== undefined || !args.ports) return jigRoot
+  const result = spawnSync(
+    'git',
+    [
+      'rev-parse',
+      '--path-format=absolute',
+      '--show-toplevel',
+      '--git-common-dir',
+    ],
+    { cwd: jigRoot, encoding: 'utf8', env: withoutRepoGitEnv() },
+  )
+  if (result.status !== 0) return jigRoot
+  const [top, common] = result.stdout.trim().split('\n')
+  // Only when the jig is the top of its own repo, not a folder in another.
+  if (!top || realpathSync(top) !== realpathSync(jigRoot)) return jigRoot
+  if (!common?.endsWith('/.git')) return jigRoot
+  const main = dirname(common)
+  if (realpathSync(main) === realpathSync(jigRoot)) return jigRoot
+  // Main's branch may predate the registry: never start an unseeded one.
+  if (!existsSync(join(main, 'ports.json'))) {
+    console.warn(
+      `warning: this jig is a linked worktree and the main worktree has no ports.json (${main}); using this branch's copy, which may be stale`,
+    )
+    return jigRoot
+  }
+  return main
+})()
+const registryPath = resolve(args.registry ?? join(registryRoot, 'ports.json'))
+const isMainRegistry = registryRoot !== jigRoot
+// Claimed before anything is written, so a clash leaves no half stamp.
+const portBlock = (() => {
+  if (!args.ports) return null
+  try {
+    const registry = readRegistry(registryPath)
+    const { base, isNew } = claimBlock(registry, args.name, args.portBase)
+    return { registry, base, isNew, size: registry.blockSize }
+  } catch (error) {
+    return fail(error.message)
+  }
+})()
+const portOf = (slot) =>
+  portBlock
+    ? portBlock.base + PORT_SLOTS.find((entry) => entry.slot === slot).offset
+    : DEFAULT_PORTS[slot]
+const servers = PORT_SLOTS.filter(({ flavor }) => args.flavors.includes(flavor))
+
+// --- tailnet ---------------------------------------------------------------
+
+// Next (Origin) and Vite (Host) admit this tailnet's MagicDNS names and no
+// other: any tailnet's Funnel pages are public at ts.net names, so a
+// wildcard over ts.net would let a stranger's page read the dev server.
+const checksNames = servers.filter(({ slot }) => slot !== 'api')
+const tailnet = (() => {
+  if (checksNames.length === 0) return null
+  try {
+    return resolveTailnet({ flag: args.tailnet, env: process.env.JIG_TAILNET })
+  } catch (error) {
+    return fail(error.message)
+  }
+})()
+const nextDevOrigins = tailnet
+  ? [
+      "  // Pages opened at this tailnet's MagicDNS names may reach the dev",
+      "  // server's dev-only endpoints. Only this tailnet: any tailnet's",
+      '  // Funnel pages are public at ts.net names.',
+      `  allowedDevOrigins: ['**.${tailnet.suffix}'],`,
+    ]
+  : [
+      '  // No tailnet was known at stamp time. To open the dev site at a',
+      "  // MagicDNS name, add allowedDevOrigins: ['**.<tailnet>.ts.net'].",
+    ]
+const viteAllowedHosts = tailnet
+  ? [
+      "    // This tailnet's MagicDNS names; IP addresses pass the check anyway.",
+      `    allowedHosts: ['.${tailnet.suffix}'],`,
+    ]
+  : [
+      '    // No tailnet was known at stamp time. To open the app at a MagicDNS',
+      "    // name, add allowedHosts: ['.<tailnet>.ts.net'].",
+    ]
+
+// The stamped AGENTS.md records the ports, as the standard asks.
+const portsSection = (() => {
+  if (!portBlock)
+    return 'No port block: this repo was stamped before the jig had a port registry. Record its local ports here.'
+  const last = portBlock.base + portBlock.size - 1
+  const listening = [
+    `The dev servers listen on every interface (\`0.0.0.0\`) so other devices on the Tailnet can reach them. That also exposes them to every other network this machine joins, such as public wifi: on an untrusted network, start them with \`DEV_HOST=127.0.0.1\` (for example \`DEV_HOST=127.0.0.1 ${pm === 'bun' ? 'bun run' : 'pnpm'} dev\`).`,
+    ...(checksNames.length === 0
+      ? []
+      : tailnet
+        ? [
+            '',
+            `Over the Tailnet, use the machine's MagicDNS name (\`<machine>.${tailnet.suffix}\`), not its IP address. The dev server config admits that tailnet's names and no other's: Next lets only their pages reach its dev-only endpoints, since any tailnet's Funnel pages are public at \`ts.net\` names.`,
+          ]
+        : [
+            '',
+            `No tailnet was known when this repo was stamped, so the dev servers admit no MagicDNS name. To use the machine's MagicDNS name over the Tailnet, add the tailnet's names (\`<tailnet>.ts.net\`, never all of \`ts.net\`) to ${checksNames.map(({ slot }) => (slot === 'www' ? '`allowedDevOrigins` in `apps/www/next.config.ts`' : '`allowedHosts` in `apps/web/vite.config.ts`')).join(' and ')}.`,
+          ]),
+  ]
+  return [
+    `Block \`${portBlock.base}\`–\`${last}\`, from the jig's port registry (\`ports.json\` in the jig).`,
+    ...(servers.length > 0
+      ? [
+          '',
+          ...servers.map(
+            ({ slot, server }) => `- \`${portOf(slot)}\` ${slot} (${server})`,
+          ),
+          '',
+          ...listening,
+        ]
+      : []),
+    '',
+    'The rest of the block is for any other local service this project runs; list each one here.',
+  ].join('\n')
+})()
+
 // --- compose ---------------------------------------------------------------
 
 const skipNames = new Set(['FLAVOR.md', 'LAYER.md'])
@@ -198,6 +364,16 @@ const substitutions = [
   ['{{PM}}', pm],
   ['{{LOCKFILE}}', pm === 'bun' ? 'bun.lock' : 'pnpm-lock.yaml'],
   ['{{PM_RUN}}', pm === 'bun' ? 'bun run' : 'pnpm'],
+  ['{{PORT_WWW}}', String(portOf('www'))],
+  ['{{PORT_WEB}}', String(portOf('web'))],
+  ['{{PORT_API}}', String(portOf('api'))],
+  ['{{PORTS}}', portsSection],
+  // Whole-line tokens: the line goes with them.
+  ['{{NEXT_DEV_ORIGINS}}\n', nextDevOrigins.map((line) => `${line}\n`).join('')],
+  [
+    '{{VITE_ALLOWED_HOSTS}}\n',
+    viteAllowedHosts.map((line) => `${line}\n`).join(''),
+  ],
 ]
 const substitute = (text) =>
   substitutions.reduce(
@@ -354,11 +530,29 @@ const jigVersion = {
     ...(toolchain === 'swift'
       ? [`  "bundleId": ${JSON.stringify(bundleId)},`]
       : []),
+    ...(portBlock ? [`  "portBase": ${portBlock.base},`] : []),
     list('flavors', args.flavors, false),
     list('layers', args.layers, true),
     '}',
   ]
   writeFileSync(join(target, '.jig.json'), `${record.join('\n')}\n`)
+}
+
+// 6c. The jig's side of the allocation: the registry gains the block. The
+// stamp exists by now, so a block is never recorded for a stamp that failed.
+// recordBlock reads the registry again: a stamp that ran alongside keeps its
+// entry, and a block it took meanwhile fails this stamp rather than being
+// handed out twice.
+if (portBlock?.isNew) {
+  try {
+    recordBlock(registryPath, args.name, portBlock.base)
+  } catch (error) {
+    if (targetExisted)
+      for (const entry of readdirSync(target))
+        rmSync(join(target, entry), { recursive: true, force: true })
+    else rmSync(target, { recursive: true, force: true })
+    fail(`${error.message}. Removed the stamp at ${target}; run it again.`)
+  }
 }
 
 // --- git + verify ----------------------------------------------------------
@@ -387,6 +581,29 @@ if (args.verify) {
 console.log(`\nstamped ${args.name} at ${target}`)
 console.log(`  flavors: ${args.flavors.join(', ') || '(none)'}`)
 console.log(`  layers:  ${args.layers.join(', ') || '(none)'}`)
+if (portBlock) {
+  const named = servers.map(({ slot }) => `${slot} ${portOf(slot)}`)
+  console.log(
+    `  ports:   ${portBlock.base}–${portBlock.base + portBlock.size - 1}${named.length > 0 ? ` (${named.join(', ')})` : ''}`,
+  )
+}
+if (checksNames.length > 0)
+  console.log(
+    tailnet
+      ? `  tailnet: ${tailnet.suffix} (from ${tailnet.source}; dev servers admit its MagicDNS names only)`
+      : '  tailnet: none (no --tailnet, JIG_TAILNET or tailscale CLI answer): dev servers admit no ts.net name; pass --tailnet <name> or add it by hand',
+  )
+if (portBlock) {
+  if (isMainRegistry)
+    console.log(
+      `\nthis jig is a linked worktree: the registry is the main worktree's, not this branch's copy`,
+    )
+  console.log(
+    portBlock.isNew
+      ? `\nthe port block was added to ${registryPath}: commit it in the jig`
+      : `\nthe port block was already ${args.name}'s in ${registryPath}`,
+  )
+}
 console.log(`\nnext steps:`)
 if (toolchain === 'swift')
   console.log(`  0. brew bundle   # XcodeGen; swift-format ships with Xcode and the Command Line Tools; verify needs Xcode`)

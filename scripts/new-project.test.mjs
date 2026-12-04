@@ -16,19 +16,34 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { withoutRepoGitEnv } from './git-env.mjs'
 import { parseXcodeProbe } from './xcode-status.mjs'
 
 const jigRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const scratch = mkdtempSync(join(tmpdir(), 'jig-test-'))
 after(() => rmSync(scratch, { recursive: true, force: true }))
 
+// Every stamp here allocates from a scratch registry. The jig's own
+// ports.json is a record of real projects; a test that wrote it would hand a
+// real block to `my-thing`.
+const realRegistry = join(jigRoot, 'ports.json')
+const readRealRegistry = () =>
+  existsSync(realRegistry) ? readFileSync(realRegistry, 'utf8') : null
+const realRegistryBefore = readRealRegistry()
+after(() => assert.equal(readRealRegistry(), realRegistryBefore))
+const testRegistry = join(scratch, 'ports.json')
+
 const isMac = process.platform === 'darwin'
 const PNPM = ['--flavors', 'www-next,api-hono,web-vite', '--layers', 'ci,public']
 const BUN = ['--flavors', 'tui-bun', '--layers', 'ci,public']
 const SWIFT = ['--flavors', 'desktop-swift', '--layers', 'public']
 
+// No test asks the real tailscale CLI for a tailnet: an empty JIG_TAILNET
+// means none, and a test that wants one sets it or passes --tailnet.
+const stampEnv = { ...process.env, JIG_TAILNET: '' }
+
 let counter = 0
-function stamp(name, extra = [], { root = jigRoot } = {}) {
+function stamp(name, extra = [], { root = jigRoot, env = {} } = {}) {
   const dir = join(scratch, `stamp-${counter++}`)
   const result = spawnSync(
     process.execPath,
@@ -39,11 +54,18 @@ function stamp(name, extra = [], { root = jigRoot } = {}) {
       '--dir',
       dir,
       '--no-git',
+      '--registry',
+      testRegistry,
       ...extra,
     ],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env: { ...stampEnv, ...env } },
   )
-  return { dir, status: result.status, stderr: result.stderr }
+  return {
+    dir,
+    status: result.status,
+    stderr: result.stderr,
+    stdout: result.stdout,
+  }
 }
 
 function stampOk(name, extra, options) {
@@ -478,6 +500,403 @@ describe('session system', () => {
   )
 })
 
+describe('port registry', () => {
+  // A fresh registry per test: the allocation is the behaviour under test.
+  function registry(projects = {}, range = { first: 13000, last: 14999 }) {
+    const path = join(scratch, `ports-${counter++}.json`)
+    writeFileSync(
+      path,
+      `${JSON.stringify({ range, blockSize: 10, projects }, null, 2)}\n`,
+    )
+    return path
+  }
+  const projects = (path) => JSON.parse(readFileSync(path, 'utf8')).projects
+  const portBase = (dir) => JSON.parse(read(dir, '.jig.json')).portBase
+
+  it('gives the first stamp the first block and records it in the jig', () => {
+    const ports = registry()
+    const result = stamp('my-thing', [...PNPM, '--registry', ports])
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(projects(ports)['my-thing'], { base: 13000 })
+    assert.equal(portBase(result.dir), 13000)
+    assert.match(result.stdout, /13000–13009/)
+    assert.ok(result.stdout.includes(`${ports}: commit it in the jig`))
+  })
+
+  it('takes the next free block, stepping over legacy ports', () => {
+    const ports = registry({
+      first: { base: 13000 },
+      legacy: { ports: [13015], note: 'picked by hand' },
+    })
+    const dir = stampOk('my-thing', ['--registry', ports])
+    assert.equal(portBase(dir), 13020)
+    assert.deepEqual(Object.keys(projects(ports)), [
+      'first',
+      'legacy',
+      'my-thing',
+    ])
+  })
+
+  it('writes the block into each dev server, bound beyond loopback', () => {
+    const ports = registry({ first: { base: 13000 } })
+    const dir = stampOk('my-thing', [...PNPM, '--registry', ports])
+    // DEV_HOST overrides the bind address: 127.0.0.1 on untrusted wifi. Not
+    // HOST, which tcsh and some CI images set to the machine's hostname.
+    const www = JSON.parse(read(dir, 'apps/www/package.json'))
+    assert.equal(www.scripts.dev, 'next dev -H ${DEV_HOST:-0.0.0.0} -p 13010')
+    const web = JSON.parse(read(dir, 'apps/web/package.json'))
+    assert.equal(web.scripts.dev, 'vite --host ${DEV_HOST:-0.0.0.0}')
+    const vite = read(dir, 'apps/web/vite.config.ts')
+    assert.doesNotMatch(vite, /host: true/)
+    assert.match(vite, /port: 13011,/)
+    assert.match(vite, /strictPort: true,/)
+    assert.match(vite, /'\/api': 'http:\/\/localhost:13012'/)
+    const env = read(dir, 'apps/api/src/env.ts')
+    assert.match(env, /PORT: z\.coerce\.number\(\)\.default\(13012\)/)
+    assert.match(env, /DEV_HOST: z\.string\(\)\.default\('0\.0\.0\.0'\)/)
+    assert.doesNotMatch(env, /^\s*HOST:/m)
+    const dev = read(dir, 'apps/api/src/dev.ts')
+    assert.match(dev, /hostname: env\.DEV_HOST/)
+    // It logs the address it bound, not always localhost.
+    assert.match(dev, /env\.DEV_HOST === '0\.0\.0\.0'/)
+  })
+
+  // Next checks the Origin of dev-only requests; every tailnet's Funnel
+  // pages are public at ts.net names, so `**.ts.net` admits any of them.
+  it("admits only the stamping user's tailnet", () => {
+    const ports = registry()
+    for (const [name, extra, env] of [
+      ['by-flag', ['--tailnet', 'tail1234'], {}],
+      ['by-full-name', ['--tailnet', 'tail1234.ts.net'], {}],
+      ['by-env', [], { JIG_TAILNET: 'tail1234.ts.net' }],
+    ]) {
+      const result = stamp(name, [...PNPM, '--registry', ports, ...extra], {
+        env,
+      })
+      assert.equal(result.status, 0, `${name}: ${result.stderr}`)
+      const next = read(result.dir, 'apps/www/next.config.ts')
+      assert.match(next, /allowedDevOrigins: \['\*\*\.tail1234\.ts\.net'\],/)
+      assert.doesNotMatch(next, /'\*\*\.ts\.net'/)
+      const vite = read(result.dir, 'apps/web/vite.config.ts')
+      assert.match(vite, /allowedHosts: \['\.tail1234\.ts\.net'\],/)
+      assert.doesNotMatch(vite, /'\.ts\.net'/)
+      assert.match(result.stdout, /tailnet: +tail1234\.ts\.net/)
+    }
+  })
+
+  it('omits ts.net origins without a tailnet, and says so', () => {
+    const result = stamp('my-thing', [...PNPM, '--registry', registry()])
+    assert.equal(result.status, 0, result.stderr)
+    const next = read(result.dir, 'apps/www/next.config.ts')
+    assert.doesNotMatch(next, /^\s*allowedDevOrigins/m)
+    const vite = read(result.dir, 'apps/web/vite.config.ts')
+    assert.doesNotMatch(vite, /^\s*allowedHosts/m)
+    assert.match(result.stdout, /tailnet: +none/)
+    assert.match(result.stdout, /--tailnet/)
+    assert.match(read(result.dir, 'AGENTS.md'), /no tailnet/i)
+  })
+
+  it('refuses a --tailnet that is not a tailnet name', () => {
+    for (const name of ['ts.net', 'a.b.ts.net', '*.ts.net', 'evil.com']) {
+      const result = stamp('my-thing', [...PNPM, '--tailnet', name])
+      assert.notEqual(result.status, 0, name)
+      assert.match(result.stderr, /--tailnet/)
+      assert.equal(existsSync(result.dir), false)
+    }
+  })
+
+  it('lists the ports in the stamped AGENTS.md, for the servers it has', () => {
+    const ports = registry()
+    const full = read(
+      stampOk('my-thing', [...PNPM, '--registry', ports, '--tailnet', 'tl']),
+      'AGENTS.md',
+    )
+    assert.match(full, /^## Local ports$/m)
+    assert.match(full, /`13000`–`13009`/)
+    assert.match(full, /^- `13000` www/m)
+    assert.match(full, /^- `13001` web/m)
+    assert.match(full, /^- `13002` api/m)
+    // The trade-off of listening on every interface, and the way out.
+    assert.match(full, /every interface/)
+    assert.match(full, /public wifi/)
+    assert.match(full, /DEV_HOST=127\.0\.0\.1/)
+    assert.doesNotMatch(full, /(?<!DEV_)HOST=/)
+    assert.match(full, /MagicDNS name/)
+    assert.match(full, /tl\.ts\.net/)
+    const web = read(
+      stampOk('web-only', ['--flavors', 'web-vite', '--registry', ports]),
+      'AGENTS.md',
+    )
+    assert.match(web, /^- `13011` web/m)
+    assert.doesNotMatch(web, /` www|` api/)
+  })
+
+  it('says nothing about listening when the stamp has no dev server', () => {
+    const text = read(
+      stampOk('no-servers', ['--registry', registry()]),
+      'AGENTS.md',
+    )
+    assert.match(text, /^## Local ports$/m)
+    assert.match(text, /`13000`–`13009`/)
+    assert.doesNotMatch(text, /every interface|DEV_HOST=|MagicDNS/)
+  })
+
+  // A stamp that ran alongside took this block between the claim and the
+  // write. The preload plays that stamp: on the registry's second read (the
+  // write's re-check) it records `rival` at this stamp's block first.
+  const rivalPreload = `data:text/javascript,${encodeURIComponent(`
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const path = process.env.RACE_REGISTRY
+    const { readFileSync, writeFileSync } = fs
+    let reads = 0
+    fs.readFileSync = (file, ...rest) => {
+      if (file === path && ++reads === 2) {
+        const registry = JSON.parse(readFileSync(path, 'utf8'))
+        registry.projects.rival = { base: 13000 }
+        writeFileSync(path, JSON.stringify(registry))
+      }
+      return readFileSync(file, ...rest)
+    }
+    syncBuiltinESMExports()
+  `)}`
+  function stampLosingRace(dir) {
+    const ports = registry()
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        rivalPreload,
+        join(jigRoot, 'scripts', 'new-project.mjs'),
+        ...['--name', 'my-thing', '--dir', dir, '--no-git'],
+        ...['--registry', ports],
+      ],
+      { encoding: 'utf8', env: { ...stampEnv, RACE_REGISTRY: ports } },
+    )
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /changed while my-thing was stamped/)
+    assert.match(result.stderr, /Removed the stamp/)
+    assert.deepEqual(projects(ports), { rival: { base: 13000 } })
+  }
+
+  it('removes its stamp when it loses the registry race', () => {
+    const dir = join(scratch, `stamp-${counter++}`)
+    stampLosingRace(dir)
+    assert.equal(existsSync(dir), false)
+  })
+
+  it('empties, not removes, a target that existed before it', () => {
+    const dir = join(scratch, `stamp-${counter++}`)
+    mkdirSync(dir)
+    stampLosingRace(dir)
+    assert.equal(existsSync(dir), true)
+    assert.deepEqual(readdirSync(dir), [])
+  })
+
+  it('gives a name already in the registry its own block again', () => {
+    const ports = registry({ 'my-thing': { base: 13500 } })
+    const before = readFileSync(ports, 'utf8')
+    const dir = stampOk('my-thing', ['--registry', ports])
+    assert.equal(portBase(dir), 13500)
+    assert.equal(readFileSync(ports, 'utf8'), before)
+  })
+
+  it('refuses to stamp over a legacy entry of the same name', () => {
+    const ports = registry({ wriker: { ports: [4612], note: 'by hand' } })
+    const result = stamp('wriker', ['--registry', ports])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /wriker/)
+    assert.match(result.stderr, /--no-ports/)
+    assert.equal(existsSync(result.dir), false)
+    // --no-ports is the way through, and leaves the registry alone.
+    const before = readFileSync(ports, 'utf8')
+    stampOk('wriker', ['--registry', ports, '--no-ports'])
+    assert.equal(readFileSync(ports, 'utf8'), before)
+  })
+
+  it('takes --port-base and records it', () => {
+    const ports = registry()
+    const dir = stampOk('my-thing', [
+      '--registry',
+      ports,
+      '--port-base',
+      '13700',
+    ])
+    assert.equal(portBase(dir), 13700)
+    assert.deepEqual(projects(ports)['my-thing'], { base: 13700 })
+  })
+
+  it('refuses a --port-base that overlaps another project, before writing', () => {
+    const ports = registry({
+      other: { base: 13000 },
+      legacy: { ports: [4612], note: 'picked by hand' },
+    })
+    const before = readFileSync(ports, 'utf8')
+    for (const base of ['13005', '4610']) {
+      const result = stamp('my-thing', [
+        '--registry',
+        ports,
+        '--port-base',
+        base,
+      ])
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /overlaps (other|legacy)/)
+      assert.equal(existsSync(result.dir), false)
+    }
+    assert.equal(readFileSync(ports, 'utf8'), before)
+  })
+
+  it('refuses a --port-base that is not a usable port', () => {
+    // Integers only: Number() reads 1e4 as 10000 and 0x32c8 as 13000.
+    for (const base of ['80', '65530', 'abc', '1e4', '0x32c8', '13000.0']) {
+      const result = stamp('my-thing', ['--port-base', base])
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /--port-base/)
+    }
+  })
+
+  it('fails before writing when the range is full', () => {
+    const ports = registry(
+      { a: { base: 13000 }, b: { base: 13010 } },
+      { first: 13000, last: 13019 },
+    )
+    const result = stamp('my-thing', ['--registry', ports])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /no free port block/)
+    assert.equal(existsSync(result.dir), false)
+  })
+
+  it('stamps without a block when asked, and leaves the registry alone', () => {
+    const ports = registry()
+    const before = readFileSync(ports, 'utf8')
+    const result = stamp('my-thing', [
+      ...PNPM,
+      '--registry',
+      ports,
+      '--no-ports',
+    ])
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(portBase(result.dir), undefined)
+    assert.equal(readFileSync(ports, 'utf8'), before)
+    // --registry has nothing to do then: say so rather than ignore it.
+    assert.match(result.stderr, /warning: --no-ports ignores --registry/)
+  })
+
+  it('stamps a name that is an Object.prototype key', () => {
+    const ports = registry()
+    const dir = stampOk('constructor', [...PNPM, '--registry', ports])
+    assert.equal(portBase(dir), 13000)
+    assert.deepEqual(projects(ports).constructor, { base: 13000 })
+  })
+
+  it('seeds the jig registry with the ports projects picked by hand', () => {
+    const seeded = JSON.parse(realRegistryBefore)
+    assert.equal(seeded.blockSize, 10)
+    assert.deepEqual(seeded.range, { first: 13000, last: 14999 })
+    for (const name of [
+      'wriker',
+      'emberstash',
+      'trivia-bard',
+      'backcountry-games',
+      'fikja',
+      'scuttler',
+    ])
+      assert.ok(seeded.projects[name]?.ports.length > 0, name)
+    // Wriker's e2e stack uses 4630, 4631 and 4633; nothing uses 4632.
+    assert.deepEqual(
+      seeded.projects.wriker.ports,
+      [4610, 4611, 4612, 4613, 4630, 4631, 4633, 6399],
+    )
+  })
+
+  // A linked worktree's ports.json is its branch's copy, stale as soon as
+  // main records another stamp. The registry is the main worktree's.
+  const empty = { range: { first: 13000, last: 14999 }, blockSize: 10 }
+  // A jig repo with a linked worktree on branch `feature`.
+  function linkedJig() {
+    const main = join(scratch, `jig-main-${counter++}`)
+    for (const part of ['scripts', 'template', 'AGENTS.md'])
+      cpSync(join(jigRoot, part), join(main, part), { recursive: true })
+    writeFileSync(
+      join(main, 'ports.json'),
+      JSON.stringify({ ...empty, projects: {} }),
+    )
+    const git = (args, cwd = main) => {
+      const result = spawnSync(
+        'git',
+        [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.com',
+          '-c',
+          'commit.gpgsign=false',
+          ...args,
+        ],
+        { cwd, encoding: 'utf8', env: withoutRepoGitEnv() },
+      )
+      assert.equal(result.status, 0, result.stderr)
+    }
+    git(['init', '-q', '-b', 'main'])
+    git(['add', '-A'])
+    git(['commit', '-q', '--no-verify', '-m', 'jig'])
+    const linked = join(scratch, `jig-linked-${counter++}`)
+    git(['worktree', 'add', '-q', '-b', 'feature', linked])
+    return { main, linked }
+  }
+  function stampFrom(jig) {
+    const dir = join(scratch, `stamp-${counter++}`)
+    const result = spawnSync(
+      process.execPath,
+      [
+        join(jig, 'scripts', 'new-project.mjs'),
+        '--name',
+        'my-thing',
+        '--dir',
+        dir,
+        '--no-git',
+      ],
+      { encoding: 'utf8', env: withoutRepoGitEnv(stampEnv) },
+    )
+    return { ...result, dir }
+  }
+
+  it("uses the main worktree's registry from a linked worktree", () => {
+    const { main, linked } = linkedJig()
+    // Main has recorded a stamp since the branch was cut.
+    writeFileSync(
+      join(main, 'ports.json'),
+      JSON.stringify({ ...empty, projects: { other: { base: 13000 } } }),
+    )
+    const staleBefore = readFileSync(join(linked, 'ports.json'), 'utf8')
+
+    const { dir, ...result } = stampFrom(linked)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(portBase(dir), 13010)
+    assert.deepEqual(projects(join(main, 'ports.json')), {
+      other: { base: 13000 },
+      'my-thing': { base: 13010 },
+    })
+    assert.equal(readFileSync(join(linked, 'ports.json'), 'utf8'), staleBefore)
+    assert.ok(result.stdout.includes(join(main, 'ports.json')), result.stdout)
+  })
+
+  // Before the registry lands on main's branch, main has no ports.json; a
+  // stamp must not start an unseeded one there.
+  it("keeps the worktree's registry while main has none, and warns", () => {
+    const { main, linked } = linkedJig()
+    rmSync(join(main, 'ports.json'))
+    const { dir, ...result } = stampFrom(linked)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(portBase(dir), 13000)
+    assert.equal(existsSync(join(main, 'ports.json')), false)
+    assert.deepEqual(projects(join(linked, 'ports.json')), {
+      'my-thing': { base: 13000 },
+    })
+    assert.match(result.stderr, /main worktree has no ports\.json/)
+  })
+})
+
 describe('parseXcodeProbe', () => {
   it('accepts a working xcodebuild', () => {
     assert.deepEqual(parseXcodeProbe({ status: 0, stderr: '' }), {
@@ -546,6 +965,8 @@ describe('git environment', () => {
         'hooked',
         '--dir',
         dir,
+        '--registry',
+        testRegistry,
         ...PNPM,
       ],
       {
@@ -553,6 +974,7 @@ describe('git environment', () => {
         env: {
           ...base,
           ...identity,
+          JIG_TAILNET: '',
           GIT_DIR: join(sentinel, '.git'),
           GIT_WORK_TREE: sentinel,
           GIT_INDEX_FILE: join(sentinel, '.git', 'index'),

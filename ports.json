@@ -1,0 +1,13 @@
+{
+  "about": "One block of local ports per project (docs/DECISIONS.md, 2026-12-05). scripts/new-project.mjs takes the next free block and adds a line here: commit it. A `ports` entry was picked by hand before the registry; it is never reallocated.",
+  "range": { "first": 13000, "last": 14999 },
+  "blockSize": 10,
+  "projects": {
+    "wriker": { "ports": [4610, 4611, 4612, 4613, 4630, 4631, 4633, 6399] },
+    "emberstash": { "ports": [5373] },
+    "trivia-bard": { "ports": [3300] },
+    "backcountry-games": { "ports": [6006, 8081, 8082] },
+    "fikja": { "ports": [3240] },
+    "scuttler": { "ports": [1420, 1421] }
+  }
+}
