@@ -232,6 +232,7 @@ describe('ownership', () => {
       '.gitignore',
       'commitlint.config.js',
       '.github/workflows/verify.yml',
+      '.github/workflows/gitleaks.yml',
     ])
       assert.equal(classify(path), 'shared', path)
     for (const path of [
@@ -346,6 +347,16 @@ describe('re-stamp', () => {
     assert.match(report, /absent +DEVIATIONS\.md/)
     assert.doesNotMatch(report, /apps\/www/)
     assert.equal(existsSync(join(dir, 'DEVIATIONS.md')), false)
+  })
+
+  it('tells a public repo that predates it about the gitleaks workflow', () => {
+    const dir = stamp(PNPM)
+    rmSync(join(dir, '.github/workflows/gitleaks.yml'))
+    const before = snapshot(dir)
+    const report = applyOk(dir)
+    assert.match(report, /missing +\.github\/workflows\/gitleaks\.yml/)
+    // A workflow is the project's to merge: reported, never written.
+    assert.deepEqual(snapshot(dir), before)
   })
 
   it('updates the record on a re-stamp', () => {
