@@ -2,6 +2,10 @@
 
 Append-only, newest first. Decision, context, reasoning. Decided once — don't relitigate.
 
+## 2026-12-05 — `HOMEBREW_TAP_TOKEN` lives in the prod `/ci` folder and reaches GitHub by sync
+
+The tap token is one of the project's CI secrets: it lives in Infisical, in the prod environment's `/ci` folder, and reaches the repo's Actions secrets through the project's `<project>-ci-prod` sync, like every other secret a workflow names. This replaces "the token lives only on GitHub" in the shared-tap entry below; the rest of that entry stands, and the local release script still never touches the tap. Context: the public layer's `LAYER.md` still said the token lives only on GitHub, which contradicts the rule that a sync is the only route out and that nothing is set directly in a destination. Reasoning: what that entry meant was that no local machine holds the token, which is still true, since nothing exports `/ci` into a shell. Setting it on GitHub by hand would make it a secret with no Infisical source, which the destination check in `docs/SECRETS.md` exists to find and remove.
+
 ## 2026-12-05 — Locally, direnv exports each app folder by path, never `/ci` or `/infra`
 
 `.envrc.example` runs one `infisical export --env=dev --path=<folder>` per app folder the local stack runs: `/api` always, `/www` uncommented when the project has the marketing site. The rule is in `docs/SECRETS.md`, step 1, and a test fails on an export in either recipe that names no app folder. Context: the standard moved values into folders, but the recipe still ran `infisical export --env=dev` with no path, which reads only the root `/`, so a new project's shell would have come up empty. Reasoning: the Infisical CLI has no recursive export, and exporting every folder would put CI and operator credentials into every dev shell, so the recipe names the folders. One shell holds them all, so a key in two folders takes the later export's value; the runbook says to keep a shared key's dev value the same, or name the keys apart.

@@ -67,6 +67,7 @@ jobs:
       - if: steps.config.outputs.configured == 'true'
         name: Render and push formula
         env:
+          # From Infisical: the prod /ci folder, synced to Actions secrets.
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           # Render the formula (Formula/<name>.rb) or cask (Casks/<name>.rb)
