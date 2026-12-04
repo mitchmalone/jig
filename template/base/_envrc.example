@@ -1,4 +1,9 @@
 # Copy to .envrc (gitignored, per-machine), then `direnv allow`.
 # Once per machine: `infisical login`. Once per project: `infisical init`,
 # which writes .infisical.json (workspace pointer, no secrets) — commit it.
-eval "$(infisical export --env=dev --format=dotenv-export)"
+# Values live in folders, and an export without --path reads only `/`, so
+# export each app folder the local stack runs (docs/SECRETS.md, step 1).
+# Never /ci or /infra. A key in both folders takes the later one's value.
+eval "$(infisical export --env=dev --path=/api --format=dotenv-export)"
+# With the marketing site:
+# eval "$(infisical export --env=dev --path=/www --format=dotenv-export)"

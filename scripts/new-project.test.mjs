@@ -403,6 +403,22 @@ describe('stamped docs and env', () => {
     assert.equal(existsSync(join(dir, '.env.api.example')), false)
     assert.match(read(dir, '.gitignore'), /^\.envrc$/m)
   })
+
+  // Values live in folders, and an export without --path reads only `/`.
+  it('exports app folders locally, never the root, /ci or /infra', () => {
+    for (const recipe of [
+      'template/base/_envrc.example',
+      'template/flavors/desktop-swift/_envrc.example',
+    ]) {
+      const text = readFileSync(join(jigRoot, recipe), 'utf8')
+      const exports = text.match(/infisical export[^\n]*/g) ?? []
+      assert.ok(exports.length > 0, recipe)
+      for (const line of exports)
+        assert.match(line, /--path=\/(api|www)\b/, `${recipe}: ${line}`)
+      assert.match(text, /--path=\/api\b/, recipe)
+      assert.match(text, /--path=\/www\b/, recipe)
+    }
+  })
 })
 
 describe('env check', () => {

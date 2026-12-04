@@ -11,7 +11,7 @@ The standard (`docs/STANDARDS.md`, "Environment & Configuration") has the rules.
   - `/www` — the marketing site's Vercel project
   - `/ci` — GitHub Actions
   - `/infra` — operator credentials (deploy tokens, DNS keys, prod DB passwords). Never synced.
-- Locally, `.envrc` exports the dev environment into the shell (start from `.envrc.example`).
+- Locally, `.envrc` exports the dev environment into the shell (start from `.envrc.example`), one `infisical export --env=dev --path=<folder>` per app folder the local stack runs: `/api`, and `/www` when the project has the marketing site. An export without `--path` reads only the root `/`, which holds nothing, and the CLI has no recursive export. Never export `/ci` (only CI reads it) or `/infra` (fetched at time of use). The shell is shared, so a key in two folders takes the later export's value: give a shared key the same dev value in both, or different names.
 
 ## 2. Get values in, check by fingerprint
 

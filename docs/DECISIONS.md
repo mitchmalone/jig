@@ -2,6 +2,10 @@
 
 Append-only, newest first. Decision, context, reasoning. Decided once — don't relitigate.
 
+## 2026-12-05 — Locally, direnv exports each app folder by path, never `/ci` or `/infra`
+
+`.envrc.example` runs one `infisical export --env=dev --path=<folder>` per app folder the local stack runs: `/api` always, `/www` uncommented when the project has the marketing site. The rule is in `docs/SECRETS.md`, step 1, and a test fails on an export in either recipe that names no app folder. Context: the standard moved values into folders, but the recipe still ran `infisical export --env=dev` with no path, which reads only the root `/`, so a new project's shell would have come up empty. Reasoning: the Infisical CLI has no recursive export, and exporting every folder would put CI and operator credentials into every dev shell, so the recipe names the folders. One shell holds them all, so a key in two folders takes the later export's value; the runbook says to keep a shared key's dev value the same, or name the keys apart.
+
 ## 2026-12-05 — `scripts/env-check.mjs` and `docs/SECRETS.md` are jig-owned
 
 Both join the owned list in `scripts/restamp-rules.mjs`, so a re-stamp writes them whole and brings them to a project that lacks them. The `env:check` script and its place first in `verify` live in the root `package.json`, which stays shared: the re-stamp reports them missing and a person or an agent merges them. Context: the two files landed on a branch begun before the re-stamp, whose test fails on a template file nobody owns. Reasoning: both are the jig's by the standard's own words. The env check is tested in the jig and copied unchanged like `scripts/session.mjs`. The runbook is the steps behind the standard, like `docs/SWIFT.md`, and holds nothing of the project's: syncs and domains are recorded in the project's `AGENTS.md`. A project that needs to differ records it in `DEVIATIONS.md` rather than editing either file.
