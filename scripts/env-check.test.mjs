@@ -84,6 +84,14 @@ describe('assignedKeys', () => {
     )
   })
 
+  it('reads any key dotenv reads, a leading digit or dot included', () => {
+    const text = '1KEY=secret\n.KEY=x\nmy.key-2=y\n'
+    assert.deepEqual(
+      assignedKeys(text).map(({ key }) => key),
+      ['1KEY', '.KEY', 'my.key-2'],
+    )
+  })
+
   it('ignores comments, blanks and lines that are not assignments', () => {
     assert.deepEqual(assignedKeys('\n# A=1\n  # B=2\nnot an assignment\n'), [])
   })

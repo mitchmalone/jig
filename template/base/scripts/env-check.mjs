@@ -32,8 +32,9 @@ const SKIP_DIRS = new Set([
   'vendor',
   'Pods',
 ])
-const ASSIGNMENT =
-  /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)(?:\s*=|:(?=\s|$))(.*)$/
+// The key is what dotenv accepts ([\w.-]+), so nothing dotenv would load
+// slips past as "not an assignment".
+const ASSIGNMENT = /^\s*(?:export\s+)?([\w.-]+)(?:\s*=|:(?=\s|$))(.*)$/
 
 export const isEnvFile = (name) => name === '.env' || name.startsWith('.env.')
 
