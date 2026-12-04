@@ -66,3 +66,16 @@ describe('recordBlock', () => {
     assert.throws(() => recordBlock(path, 'mine', 13000), /13500/)
   })
 })
+
+describe('claimBlock', () => {
+  // A kebab-case name can be an Object.prototype key; it is still new.
+  it('allocates for a name that is an Object.prototype key', () => {
+    const path = registry()
+    assert.deepEqual(claimBlock(readRegistry(path), 'constructor'), {
+      base: 13000,
+      isNew: true,
+    })
+    assert.equal(recordBlock(path, 'constructor', 13000), true)
+    assert.deepEqual(projects(path), { constructor: { base: 13000 } })
+  })
+})

@@ -72,8 +72,11 @@ function parseArgs(argv) {
     else if (arg === '--bundle-id') args.bundleId = value()
     else if (arg === '--board-scope') args.boardScope = value()
     else if (arg === '--backlog') args.backlog = value()
-    else if (arg === '--port-base') args.portBase = Number(value())
-    else if (arg === '--registry') args.registry = value()
+    else if (arg === '--port-base') {
+      // Digits only: Number() would also take 1e4, 0x32c8 and 13000.0.
+      const base = value()
+      args.portBase = /^\d+$/.test(base) ? Number(base) : Number.NaN
+    } else if (arg === '--registry') args.registry = value()
     else if (arg === '--no-ports') args.ports = false
     else if (arg === '--tailnet') args.tailnet = value()
     else if (arg === '--no-git') args.git = false
@@ -195,6 +198,8 @@ const DEFAULT_PORTS = { www: 3000, web: 5173, api: 8787 }
 
 if (!args.ports && args.portBase !== undefined)
   fail('--port-base and --no-ports contradict each other')
+if (!args.ports && args.registry !== undefined)
+  console.warn('warning: --no-ports ignores --registry: no block is recorded')
 // The jig whose ports.json is the registry. A linked worktree's copy is its
 // branch's, stale once main records another stamp, so a stamp run from one
 // uses the main worktree's. A jig outside git (or a bare one) uses its own.

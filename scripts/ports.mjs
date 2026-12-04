@@ -54,7 +54,9 @@ const spans = (entry, size) =>
 // registry needs the entry added.
 export function claimBlock(registry, name, requested) {
   const { range, blockSize: size, projects } = registry
-  const own = projects[name]
+  // Own keys only: `constructor` is a kebab-case name, and an inherited
+  // Object.prototype value would read as a block the name already holds.
+  const own = Object.hasOwn(projects, name) ? projects[name] : undefined
   if (own?.ports)
     throw new Error(
       `${name} is in the port registry with ports it picked by hand (${own.ports.join(', ')}): it is an existing project. Re-stamp it with scripts/restamp.mjs, stamp it without a block (--no-ports), or choose another name`,

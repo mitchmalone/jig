@@ -747,7 +747,8 @@ describe('port registry', () => {
   })
 
   it('refuses a --port-base that is not a usable port', () => {
-    for (const base of ['80', '65530', 'abc']) {
+    // Integers only: Number() reads 1e4 as 10000 and 0x32c8 as 13000.
+    for (const base of ['80', '65530', 'abc', '1e4', '0x32c8', '13000.0']) {
       const result = stamp('my-thing', ['--port-base', base])
       assert.notEqual(result.status, 0)
       assert.match(result.stderr, /--port-base/)
@@ -768,14 +769,24 @@ describe('port registry', () => {
   it('stamps without a block when asked, and leaves the registry alone', () => {
     const ports = registry()
     const before = readFileSync(ports, 'utf8')
-    const dir = stampOk('my-thing', [
+    const result = stamp('my-thing', [
       ...PNPM,
       '--registry',
       ports,
       '--no-ports',
     ])
-    assert.equal(portBase(dir), undefined)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(portBase(result.dir), undefined)
     assert.equal(readFileSync(ports, 'utf8'), before)
+    // --registry has nothing to do then: say so rather than ignore it.
+    assert.match(result.stderr, /warning: --no-ports ignores --registry/)
+  })
+
+  it('stamps a name that is an Object.prototype key', () => {
+    const ports = registry()
+    const dir = stampOk('constructor', [...PNPM, '--registry', ports])
+    assert.equal(portBase(dir), 13000)
+    assert.deepEqual(projects(ports).constructor, { base: 13000 })
   })
 
   it('seeds the jig registry with the ports projects picked by hand', () => {
