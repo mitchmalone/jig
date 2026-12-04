@@ -186,23 +186,19 @@ const dropped = [
   ...recordedFlavors.filter((part) => !flavors.includes(part)),
   ...recordedLayers.filter((part) => !layers.includes(part)),
 ]
-let previous =
+const previous =
   added.length > 0 || dropped.length > 0
     ? join(scratch, 'recorded', name)
     : null
-// A recorded composition that could not be stamped (a combination today's
-// generator refuses, a Swift stamp off a Mac) cannot be compared with: say
-// so, and re-stamp without it. What the dropped parts left is then known
-// only roughly, and the record that names them is the one --apply rewrites.
-let unstampable = null
+// A recorded composition today's generator refuses (a combination it no
+// longer allows, a Swift stamp off a Mac) can't be compared with, and the
+// record is the only place the dropped parts are named: stop, never guess.
 if (previous) {
-  unstampable = stampInto(previous, recordedFlavors, recordedLayers)
-  if (unstampable) {
-    console.error(
-      `warning: could not stamp the recorded composition, so what the added parts bring is not listed, and of what the dropped parts leave only the jig-owned files are, never removed:\n${unstampable}`,
+  const problem = stampInto(previous, recordedFlavors, recordedLayers)
+  if (problem)
+    fail(
+      `could not stamp the recorded composition (flavors ${recordedAll.flavors.join(', ') || '(none)'} · layers ${recordedAll.layers.join(', ') || '(none)'}), so what the added parts bring and the dropped parts leave can't be told:\n${problem}\nTo go on without it, remove what the dropped parts left by hand, edit .jig.json to a composition this jig can stamp, commit, and re-run`,
     )
-    previous = null
-  }
 }
 
 // --- compare ----------------------------------------------------------------
@@ -226,10 +222,11 @@ const here = (path) => lstat(path) !== null
 const isLink = (path) => lstat(path)?.isSymbolicLink() ?? false
 
 // Where a write lands: the real directory it is made in, or, for a create,
-// the nearest one that exists. A symlinked directory on the way can lead out
-// of the repo, and git does not look past one, so nothing else catches it.
+// the nearest one that exists. Through a symlinked directory it is 'linked'
+// (git does not look past one, so the uncommitted check can't vouch for it)
+// or, when that leads out of the repo, 'outside'. Otherwise null.
 const realTarget = realpathSync.native(target)
-function escapes(path) {
+function landing(path) {
   let dir = dirname(join(target, path))
   while (dir !== target) {
     try {
@@ -243,10 +240,12 @@ function escapes(path) {
   try {
     real = realpathSync.native(dir)
   } catch {
-    return true // a dangling symlink: it leads nowhere we can check
+    return 'outside' // a dangling symlink: it leads nowhere we can check
   }
   const inside = relative(realTarget, real)
-  return inside === '..' || inside.startsWith('../') || isAbsolute(inside)
+  if (inside === '..' || inside.startsWith('../') || isAbsolute(inside))
+    return 'outside'
+  return inside === relative(target, dir) ? null : 'linked'
 }
 
 // A calling git hook exports GIT_DIR (and more in a worktree), which would
@@ -254,90 +253,11 @@ function escapes(path) {
 const git = (gitArgs, cwd) =>
   spawnSync('git', gitArgs, { cwd, env: withoutRepoGitEnv(), encoding: 'utf8' })
 
-// A jig that is not a git checkout names only the day it stamped, in the
-// record and the standard's header. When nothing else the jig owns differs,
-// keep the recorded day, so a re-stamp on a later day changes nothing.
-{
-  const now = JSON.parse(text(reference, '.jig.json')).jig
-  const then = record?.jig
-  if (now.commit === null && then?.commit === null && then.date && then.date !== now.date) {
-    const pinned = {
-      '.jig.json': text(reference, '.jig.json').replace(
-        `"date": ${JSON.stringify(now.date)}`,
-        `"date": ${JSON.stringify(then.date)}`,
-      ),
-      'docs/STANDARDS.md': text(reference, 'docs/STANDARDS.md').replace(
-        `<!-- vendored from the jig on ${now.date} -->`,
-        `<!-- vendored from the jig on ${then.date} -->`,
-      ),
-    }
-    const current = (path) =>
-      here(path) &&
-      existsSync(join(target, path)) &&
-      text(target, path) === (pinned[path] ?? text(reference, path))
-    const unchanged =
-      filesUnder(reference)
-        .filter((path) => classify(path) === 'owned')
-        .every(current) &&
-      ownedDirectories.every((dir) =>
-        filesUnder(target, dir).every((path) => existsSync(join(reference, path))),
-      )
-    if (unchanged)
-      for (const [path, content] of Object.entries(pinned))
-        writeFileSync(join(reference, path), content)
-  }
-}
-
-// Which added or dropped part ships a stamped path: the one whose template
-// has it (`_name` stamps as `.name`, `{{TOKEN}}` as anything). A path no
-// changed part ships on its own (wiring two parts make together) is put down
-// to the change as a whole.
-const partFiles = new Map()
-// The template files of a part that stamp as `path`.
-function shippedBy(part, path) {
-  if (!partFiles.has(part)) {
-    const kind = isFlavor(part) ? 'flavors' : 'layers'
-    const root = join(templateRoot, kind, part)
-    partFiles.set(
-      part,
-      filesUnder(root).map((file) => {
-        const pattern = file
-          .split('/')
-          .map((segment) =>
-            segment
-              .replace(/^_(?!TEMPLATE\.md$)/, '.')
-              .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-              .replace(/\\\{\\\{\s*[A-Z][A-Z0-9_]*\s*\\\}\\\}/g, '.*'),
-          )
-          .join('/')
-        return { file: join(root, file), pattern: new RegExp(`^${pattern}$`) }
-      }),
-    )
-  }
-  return partFiles
-    .get(part)
-    .filter(({ pattern }) => pattern.test(path))
-    .map(({ file }) => file)
-}
-function partOf(path, parts) {
-  for (const part of parts) if (shippedBy(part, path).length > 0) return part
-  return parts.length === 1 ? parts[0] : 'the composition change'
-}
-// Which dropped part brought a package.json entry: among the parts that ship
-// the file, the one whose template names the key.
-function partWithKey(path, key) {
-  const shipping = dropped.filter((part) => shippedBy(part, path).length > 0)
-  const naming = shipping.filter((part) =>
-    shippedBy(part, path).some((file) =>
-      readFileSync(file, 'utf8').includes(JSON.stringify(key)),
-    ),
-  )
-  if (naming.length === 1) return naming[0]
-  if (shipping.length === 1) return shipping[0]
-  return dropped.length === 1 ? dropped[0] : 'the composition change'
-}
-
 // Files the new composition has and the recorded one lacks, and the reverse.
+// The parts were named on the command line; the report doesn't say which
+// part each file came with.
+const ADDED = ' (added by the composition change)'
+const DROPPED = ' (dropped by the composition change)'
 const fresh = new Set(
   previous ? filesUnder(reference).filter((path) => !existsSync(join(previous, path))) : [],
 )
@@ -421,7 +341,7 @@ const drift = (path) =>
 for (const path of filesUnder(reference).sort()) {
   const owner = classify(path)
   const content = text(reference, path)
-  const why = fresh.has(path) ? ` (new from ${partOf(path, added)})` : ''
+  const why = fresh.has(path) ? ADDED : ''
   if (owner === 'owned') {
     if (!here(path)) writes.push({ path, action: 'create', owner, content, why })
     else if (!existsSync(join(target, path)) || text(target, path) !== content)
@@ -459,59 +379,46 @@ for (const path of filesUnder(reference).sort()) {
 // package the new composition no longer has, not one per file in it.
 for (const path of gone) {
   if (!here(path)) continue
-  const why = ` (dropped with ${partOf(path, dropped)})`
   if (classify(path) === 'owned') {
-    writes.push({ path, action: 'remove', owner: 'owned', why })
+    writes.push({ path, action: 'remove', owner: 'owned', why: DROPPED })
     continue
   }
   const app = path.match(/^(?:apps|packages)\/[^/]+\//)?.[0]
-  const whole = app && filesUnder(reference, app).length === 0
-  const named = whole ? app : path
+  const named = app && filesUnder(reference, app).length === 0 ? app : path
   if (!leftovers.some((left) => left.path === named))
-    leftovers.push({ path: named, why })
+    leftovers.push({ path: named, why: DROPPED })
 }
 
-// Without the recorded stamp, a dropped part's jig-owned files are told from
-// the repo itself: one the new stamp lacks is named, never removed, since
-// nothing says which part shipped it. Once --apply rewrites .jig.json,
-// nothing will name it again.
-if (unstampable)
-  for (const path of OWNED.filter((pattern) => !pattern.endsWith('/')))
-    if (here(path) && !existsSync(join(reference, path)))
-      leftovers.push({
-        path,
-        why: ' (owned; the recorded composition could not be stamped)',
-      })
-
-// A file both compositions stamp can still carry a dropped part's entries:
-// the package.json scripts and dependencies only the recorded stamp has,
-// which this repo still has (a script calling a file that just went).
-const entryGroups = ['scripts', 'dependencies', 'devDependencies']
-const packageFiles = previous
-  ? filesUnder(previous).filter(
-      (path) =>
-        /(^|\/)package\.json$/.test(path) &&
-        existsSync(join(reference, path)) &&
-        existsSync(join(target, path)),
-    )
-  : []
-for (const path of packageFiles.sort()) {
-  let then, now, mine
-  try {
-    then = JSON.parse(text(previous, path))
-    now = JSON.parse(text(reference, path))
-    mine = JSON.parse(text(target, path))
-  } catch {
-    continue // not valid JSON here: the shared report says so
+// A dropped part's package.json scripts and dependencies, still here (a
+// script calling a file that just went): the shared report can't show them.
+for (const path of previous ? filesUnder(previous).sort() : []) {
+  if (!/(^|\/)package\.json$/.test(path)) continue
+  if (!existsSync(join(reference, path)) || !existsSync(join(target, path)))
+    continue
+  const json = (root) => {
+    try {
+      return JSON.parse(text(root, path))
+    } catch {
+      return {} // not valid JSON here: the shared report says so
+    }
   }
-  for (const group of entryGroups)
+  const [then, now, mine] = [previous, reference, target].map(json)
+  for (const group of ['scripts', 'dependencies', 'devDependencies'])
     for (const key of Object.keys(then[group] ?? {}))
       if (now[group]?.[key] === undefined && mine[group]?.[key] !== undefined)
-        leftovers.push({
-          path: `${path}: ${group}.${key}`,
-          why: ` (dropped with ${partWithKey(path, key)})`,
-        })
+        leftovers.push({ path: `${path}: ${group}.${key}`, why: DROPPED })
 }
+
+// A recorded part this jig no longer has can't be stamped: of what it left,
+// only the jig-owned files the new stamp lacks can be named. Never removed.
+if (vanished.length > 0)
+  for (const path of OWNED.filter((pattern) => !pattern.endsWith('/')))
+    if (
+      here(path) &&
+      !existsSync(join(reference, path)) &&
+      !writes.some((write) => write.path === path)
+    )
+      leftovers.push({ path, why: ' (jig-owned, not in this stamp)' })
 
 // A jig-owned directory is replaced whole: what the jig no longer ships goes.
 for (const dir of ownedDirectories)
@@ -550,21 +457,16 @@ if (added.length > 0 || dropped.length > 0 || vanished.length > 0)
   )
 for (const part of vanished)
   out.push(
-    `  dropped:      ${part} is no longer in the jig; what it left is not listed`,
-  )
-if (unstampable)
-  out.push(
-    '  compared:     not with it: the recorded composition could not be stamped (see the warning)',
-    `                --apply overwrites the old record in .jig.json, the one place the dropped parts are named${args.force ? '' : ', so it needs --force'}`,
+    `  dropped:      ${part} is no longer in the jig; of what it left, only jig-owned files are listed`,
   )
 
-// What --apply refuses whatever the flags: a write that lands outside the repo.
 const caveat = (path) =>
-  escapes(path)
-    ? ' (outside this repo through a symlinked directory: --apply refuses it)'
-    : isLink(path)
-      ? ' (a symlink here: --apply refuses it without --force)'
-      : ''
+  ({
+    outside:
+      ' (outside this repo through a symlinked directory: --apply refuses it)',
+    linked: ' (under a symlinked directory: --apply refuses it without --force)',
+  })[landing(path)] ??
+  (isLink(path) ? ' (a symlink here: --apply refuses it without --force)' : '')
 
 out.push('', `jig-owned: replaced whole${args.apply ? '' : ' with --apply'}`)
 for (const { path, action, why = '' } of writes.filter((write) => write.owner === 'owned'))
@@ -630,28 +532,32 @@ const clean =
 // refused even with --force: git cannot get it back, and it is not the
 // project's file to change.
 if (args.apply) {
-  const away = writes.filter(({ path }) => escapes(path)).map(({ path }) => path)
+  const away = writes
+    .filter(({ path }) => landing(path) === 'outside')
+    .map(({ path }) => path)
   if (away.length > 0)
     fail(
       `these paths lead outside ${target} through a symlinked directory, and --apply would write or remove there; --force does not override this. Replace the symlinked directory with a real one first:\n${away.join('\n')}`,
     )
 }
 
-// The record of a composition that could not be stamped is all that names
-// what its dropped parts left; --apply would overwrite it with the new one.
-if (args.apply && unstampable && !args.force)
-  fail(
-    `the recorded composition (flavors ${recordedAll.flavors.join(', ') || '(none)'} · layers ${recordedAll.layers.join(', ') || '(none)'}) could not be stamped, so what the dropped parts left is not fully known, and --apply would overwrite the old record in .jig.json that names them. Run without --apply and remove what is listed as left, or pass --force`,
-  )
-
 // What --apply would lose without git to get it back: a change not
 // committed (staged, unstaged, untracked, deleted), a gitignored file, or a
 // symlink the project chose (writing through it would change its target).
+// git does not look past a symlinked directory, so a write under one, even
+// inside the repo, is one it can't vouch for.
 if (args.apply && writes.length > 0 && !args.force) {
   const links = writes.filter(({ path }) => isLink(path)).map(({ path }) => path)
   if (links.length > 0)
     fail(
       `these jig-owned paths are symlinks here, and --apply would write through them; replace them with files, or pass --force to replace the links:\n${links.join('\n')}`,
+    )
+  const linked = writes
+    .filter(({ path }) => landing(path) === 'linked')
+    .map(({ path }) => path)
+  if (linked.length > 0)
+    fail(
+      `these paths are under a symlinked directory, where git can't see uncommitted changes, and --apply would write or remove them; replace the symlinked directory with a real one, or pass --force:\n${linked.join('\n')}`,
     )
   const inRepo =
     git(['rev-parse', '--is-inside-work-tree'], target).stdout?.trim() === 'true'
@@ -679,8 +585,14 @@ if (args.apply && writes.length > 0 && !args.force) {
     )
 }
 
+// The new record goes last: if a write fails, the old one still names the
+// composition, so a re-run lists what the dropped parts left again.
+const isRecord = (write) => write.path === '.jig.json'
 if (args.apply)
-  for (const { path, action, content } of writes) {
+  for (const { path, action, content } of [
+    ...writes.filter((write) => !isRecord(write)),
+    ...writes.filter(isRecord),
+  ]) {
     const file = join(target, path)
     if (action === 'remove' || isLink(path)) rmSync(file)
     if (action !== 'remove') {
@@ -696,7 +608,7 @@ else if (args.apply && writes.length > 0)
     `applied ${writes.length} change${writes.length === 1 ? '' : 's'}. Merge the shared files, run the project's verify, and commit`,
   )
 else if (writes.length > 0)
-  out.push(`dry run: nothing written. Re-run with --apply${unstampable ? ' --force' : ''} to make the ${writes.length} change${writes.length === 1 ? '' : 's'} listed to be written`)
+  out.push(`dry run: nothing written. Re-run with --apply to make the ${writes.length} change${writes.length === 1 ? '' : 's'} listed`)
 else
   out.push(
     `${args.apply ? 'nothing written' : 'dry run'}: the jig-owned files are current; what is listed above is for you to merge or remove`,
