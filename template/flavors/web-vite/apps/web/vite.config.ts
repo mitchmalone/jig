@@ -4,12 +4,10 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react()],
   server: {
-    // Listen beyond loopback, on the project's own port, so the app is
-    // reachable over the Tailnet; .ts.net admits its MagicDNS names.
-    host: true,
+    // The project's own port; the dev script sets the bind address.
     port: {{PORT_WEB}},
     strictPort: true,
-    allowedHosts: ['.ts.net'],
+{{VITE_ALLOWED_HOSTS}}
     // Same-origin API during dev; the browser never calls services directly.
     proxy: { '/api': 'http://localhost:{{PORT_API}}' },
   },

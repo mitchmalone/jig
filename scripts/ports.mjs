@@ -4,7 +4,7 @@
 // `{ "base": n }`, a block the generator allocated, or `{ "ports": [...] }`,
 // ports a project picked by hand before the registry, which nothing may take.
 // Zero dependencies.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 
 const EMPTY = {
   range: { first: 13000, last: 14999 },
@@ -57,7 +57,7 @@ export function claimBlock(registry, name, requested) {
   const own = projects[name]
   if (own?.ports)
     throw new Error(
-      `${name} is in the port registry with ports it picked by hand (${own.ports.join(', ')}): it is an existing project. Re-stamp it with scripts/restamp.mjs, or choose another name`,
+      `${name} is in the port registry with ports it picked by hand (${own.ports.join(', ')}): it is an existing project. Re-stamp it with scripts/restamp.mjs, stamp it without a block (--no-ports), or choose another name`,
     )
   if (own) {
     if (requested !== undefined && requested !== own.base)
@@ -88,6 +88,26 @@ export function claimBlock(registry, name, requested) {
   throw new Error(
     `no free port block in ${range.first}–${range.last}: widen "range" in the port registry`,
   )
+}
+
+// Adds `name`'s block to the registry at `path`. The file is read again
+// here, not reused from the claim, so an entry another stamp wrote meanwhile
+// is kept, and a block it took meanwhile is refused rather than shared.
+// Returns whether the file changed.
+export function recordBlock(path, name, base) {
+  const registry = readRegistry(path)
+  let claim
+  try {
+    claim = claimBlock(registry, name, base)
+  } catch (error) {
+    throw new Error(
+      `the port registry changed while ${name} was stamped: ${error.message}`,
+    )
+  }
+  if (!claim.isNew) return false
+  registry.projects[name] = { base }
+  writeFileSync(path, formatRegistry(registry))
+  return true
 }
 
 // One line per project, so each stamp adds one line to the diff.

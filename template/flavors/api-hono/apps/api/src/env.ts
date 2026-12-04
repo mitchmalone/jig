@@ -6,6 +6,8 @@ const envSchema = z.object({
     .enum(['development', 'test', 'production'])
     .default('development'),
   PORT: z.coerce.number().default({{PORT_API}}),
+  // Every interface, for the Tailnet; HOST=127.0.0.1 on an untrusted network.
+  HOST: z.string().default('0.0.0.0'),
 })
 
 export const env = envSchema.parse(process.env)

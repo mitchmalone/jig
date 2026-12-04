@@ -26,9 +26,13 @@ after(() => rmSync(scratch, { recursive: true, force: true }))
 
 // GIT_* is exported to hooks (GIT_DIR in a worktree) and would point the
 // children's git at the jig instead of the stamp.
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
-)
+// An empty JIG_TAILNET keeps every stamp from asking the tailscale CLI.
+const env = {
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
+  ),
+  JIG_TAILNET: '',
+}
 const node = (script, args) =>
   spawnSync(process.execPath, [join(jigRoot, 'scripts', script), ...args], {
     encoding: 'utf8',

@@ -158,7 +158,9 @@ function stampInto(dir, withFlavors, withLayers) {
       ...optional('--backlog', sessionConfig?.backlog?.dataSource),
       ...ports,
     ],
-    { encoding: 'utf8', env: withoutRepoGitEnv() },
+    // The tailnet only reaches apps/, which is the project's: never ask the
+    // tailscale CLI for a reference stamp.
+    { encoding: 'utf8', env: { ...withoutRepoGitEnv(), JIG_TAILNET: '' } },
   )
   return stamped.status === 0 ? null : stamped.stderr.trim()
 }
