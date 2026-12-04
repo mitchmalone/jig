@@ -43,7 +43,7 @@ Tell the user, briefly:
 - **Last state:** what the last handoff says landed and what it left half-done.
 - **In flight:** items that are `In Progress` or `In Review`. An `In Progress` item is held by whoever started it. This session holds none yet, so each one belongs to another session or to one that died: say so and ask, never assume.
 - **Waiting on the user:** anything `Blocked`, `In Review`, or in `Triage` (planning). The backlog's Owner is the project's droid (if it has one), a read-only rollup, so status says whose turn it is, not Owner.
-- **Triggers:** for each `Triage` item that names a trigger, whether it has fired, per the decision it links to. Report it; never promote the item.
+- **Triggers:** for each `Triage` item titled `Deferred: <decision heading>`, find the decision with that heading in `docs/DECISIONS.md` and say whether its trigger has fired. Report it; never promote the item.
 - **Recommendation:** one item marked `[startable]`, or a set that is safe to run in parallel, with the reason and a short breakdown of the work.
 
 There is no priority field. Choose from what the handoff names as next, what unblocks other items, and what is small enough to finish. If nothing is startable, propose candidates from `Todo` or `Scheduled`.
@@ -81,7 +81,7 @@ Write the plan to `local/session/plan.md`: goal, approach, steps, acceptance cri
   The headline is all the next session sees in its index, so make it findable. The body carries the fix.
 
 - **Decisions go in `docs/DECISIONS.md`**, in the commit that makes them.
-- **Work you discover but will not do now** becomes a `Triage` item: `node scripts/session.mjs raise "<title>" --file <detail.md>`. Work deferred until something happens is raised the same way: the why and the trigger go in `docs/DECISIONS.md`, and the item's body links to that decision (date and heading) and tracks only the work. It stays there until the owner of the backlog promotes it or agrees you take it (above).
+- **Work you discover but will not do now** becomes a `Triage` item: `node scripts/session.mjs raise "<title>" --file <detail.md>`. Work deferred until something happens is raised the same way, titled `Deferred: <decision heading>` (the heading without its date): the why and the trigger go in `docs/DECISIONS.md`, and the item's body links to that decision (date and heading) and tracks only the work. It stays there until the owner of the backlog promotes it or agrees you take it (above).
 - **Something only a person can do** (a device check, a secret, a decision): `node scripts/session.mjs raise "<title>" --status Blocked --file <why.md>`. Open the body with the blocker kind (`decision`, `external` or `access`), then who has to act and why.
 - **An item's body is its spec.** Add news to its end with `node scripts/session.mjs set <item-id> --file <body.md> --append`. Replace it (`--file` alone) only on the owner of the backlog's word, with `--force`, after reading it (`ntn pages get <item-id>`).
 - `--file` paths must be inside the repo, and env or credential files are refused. Write drafts under `local/`.
