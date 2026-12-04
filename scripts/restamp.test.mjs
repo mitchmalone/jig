@@ -409,7 +409,7 @@ describe('re-stamp', () => {
     assert.deepEqual(JSON.parse(read(dir, '.jig.json')).layers, ['public'])
   })
 
-  it('creates the files a newly added flavor ships, never over a file', () => {
+  it('creates the files a newly added flavor ships', () => {
     const fresh = snapshot(stamp(['--flavors', 'web-vite,api-hono']))
     const dir = stamp(['--flavors', 'web-vite'])
     const added = ['--flavors', 'web-vite,api-hono']
@@ -419,12 +419,9 @@ describe('re-stamp', () => {
     assert.match(dry, /create +vercel\.json \(new from api-hono\)/)
     assert.equal(existsSync(join(dir, 'apps/api')), false)
 
-    write(dir, 'apps/api/src/index.ts', 'export const mine = 1\n')
     applyOk(dir, added)
-    assert.equal(read(dir, 'apps/api/src/index.ts'), 'export const mine = 1\n')
-    for (const path of Object.keys(fresh).filter(
-      (path) =>
-        /^(apps\/api|packages)\//.test(path) && path !== 'apps/api/src/index.ts',
+    for (const path of Object.keys(fresh).filter((path) =>
+      /^(apps\/api|packages)\//.test(path),
     ))
       assert.equal(read(dir, path), fresh[path], path)
     assert.equal(read(dir, 'vercel.json'), fresh['vercel.json'])
@@ -433,6 +430,94 @@ describe('re-stamp', () => {
       'api-hono',
     ])
     assert.match(restampOk(dir), /nothing to do/)
+  })
+
+  it('never stamps into an app or package the repo already has', () => {
+    const dir = stamp(['--flavors', 'web-vite'])
+    write(dir, 'apps/api/src/index.ts', 'export const mine = 1\n')
+    const report = applyOk(dir, ['--flavors', 'web-vite,api-hono'])
+    assert.match(
+      report,
+      /apps\/api\/ \(new from api-hono\): exists here; not stamped into/,
+    )
+    assert.doesNotMatch(report, /create +apps\/api\//)
+    assert.match(report, /create +packages\/contracts\/package\.json/)
+    assert.deepEqual(
+      Object.keys(snapshot(dir)).filter((path) => path.startsWith('apps/api/')),
+      ['apps/api/src/index.ts'],
+    )
+    assert.equal(read(dir, 'apps/api/src/index.ts'), 'export const mine = 1\n')
+    assert.ok(existsSync(join(dir, 'packages/contracts/package.json')))
+  })
+
+  it('names the part behind each file when two parts are added', () => {
+    const dir = stamp(['--flavors', 'web-vite'])
+    const report = restampOk(dir, [
+      '--flavors',
+      'web-vite,api-hono',
+      '--layers',
+      'public',
+    ])
+    assert.match(report, /create +apps\/api\/package\.json \(new from api-hono\)/)
+    assert.match(report, /create +vercel\.json \(new from api-hono\)/)
+    assert.match(report, /create +CONTRIBUTING\.md \(new from public\)/)
+    assert.match(report, /create +LICENSE \(new from public\)/)
+    assert.match(report, /create +\.lefthook\/gitleaks\.yml \(new from public\)/)
+  })
+
+  it('re-stamps a project named previous', () => {
+    const dir = stamp(['--flavors', 'web-vite'], 'previous')
+    const report = restampOk(dir, ['--layers', 'public'])
+    assert.match(report, /create +CONTRIBUTING\.md \(new from public\)/)
+  })
+
+  it('names recorded parts the jig no longer has, and drops them', () => {
+    const dir = stamp(['--flavors', 'web-vite,api-hono'])
+    edit(dir, '.jig.json', (text) =>
+      text.replace('"api-hono"]', '"api-hono", "old-flavor"]'),
+    )
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).flavors, [
+      'web-vite',
+      'api-hono',
+      'old-flavor',
+    ])
+    const report = applyOk(dir, ['--flavors', 'web-vite'])
+    assert.match(report, /old-flavor.*no longer in the jig/)
+    assert.match(report, /left +apps\/api\/ \(dropped with api-hono\)/)
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).flavors, ['web-vite'])
+  })
+
+  it('carries on when the recorded composition no longer stamps', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'ci'])
+    // A combination today's generator refuses.
+    edit(dir, '.jig.json', (text) =>
+      text.replace('"web-vite"]', '"web-vite", "desktop-swift"]'),
+    )
+    const result = restamp(dir, ['--flavors', 'web-vite'])
+    assert.equal(result.status, 0, result.out)
+    assert.match(result.stderr, /could not stamp the recorded composition/)
+    assert.match(result.stdout, /dry run/)
+  })
+
+  it('names package.json entries a dropped part brought', () => {
+    const dir = stamp(['--flavors', 'tui-bun'])
+    const report = restampOk(dir, ['--flavors', ''])
+    assert.match(
+      report,
+      /devDependencies\.@types\/bun.*\(dropped with tui-bun\)/,
+    )
+    // What the new stamp still has is not dropped.
+    assert.doesNotMatch(report, /devDependencies\.eslint.*dropped/)
+  })
+
+  it('names the scripts a dropped Swift flavor brought', { skip: !isMac }, () => {
+    const dir = stamp(['--flavors', 'desktop-swift'])
+    const report = restampOk(dir, ['--flavors', ''])
+    for (const script of ['generate', 'start', 'xcode'])
+      assert.match(
+        report,
+        new RegExp(`scripts\\.${script}.*\\(dropped with desktop-swift\\)`),
+      )
   })
 
   it('removes jig-owned files only a dropped layer shipped', () => {
@@ -454,6 +539,7 @@ describe('re-stamp', () => {
     const result = restamp(dir, ['--layers', '', '--apply'])
     assert.notEqual(result.status, 0, result.out)
     assert.match(result.stderr, /uncommitted/)
+    assert.match(result.stderr, /\.lefthook\/gitleaks\.yml/)
     assert.match(read(dir, '.lefthook/gitleaks.yml'), /# mine/)
   })
 
@@ -514,8 +600,14 @@ describe('re-stamp', () => {
     write(root, 'template/base/CLAUDE.md', '@AGENTS.md\nchanged\n')
     const changed = run('restamp.mjs', [dir, '--apply', '--force'])
     assert.equal(changed.status, 0, changed.stderr)
-    assert.equal(JSON.parse(read(dir, '.jig.json')).jig.date, today)
-    assert.match(read(dir, 'docs/STANDARDS.md'), new RegExp(`on ${today}`))
+    // The run may cross midnight (UTC, as the generator dates it).
+    const date = JSON.parse(read(dir, '.jig.json')).jig.date
+    assert.ok(
+      [today, new Date().toISOString().slice(0, 10)].includes(date),
+      date,
+    )
+    assert.notEqual(date, '2026-01-01')
+    assert.match(read(dir, 'docs/STANDARDS.md'), new RegExp(`on ${date}`))
   })
 
   it('re-stamps a Swift repo', { skip: !isMac }, () => {
@@ -653,6 +745,64 @@ describe('apply safety', () => {
     assert.match(result.stderr, /symlink/)
     assert.equal(read(dir, 'AGENTS.md'), agents)
     assert.ok(lstatSync(join(dir, 'CLAUDE.md')).isSymbolicLink())
+  })
+
+  // A symlinked directory leads out of the repo, and git does not see past it.
+  const outside = () => {
+    const dir = join(scratch, `outside-${counter++}`)
+    mkdirSync(dir)
+    return dir
+  }
+
+  it('never removes a file through a symlinked directory, even forced', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'public'])
+    const away = outside()
+    cpSync(join(dir, '.lefthook'), join(away, '.lefthook'), { recursive: true })
+    rmSync(join(dir, '.lefthook'), { recursive: true })
+    symlinkSync(join(away, '.lefthook'), join(dir, '.lefthook'))
+    committed(dir)
+    for (const extra of [[], ['--force']]) {
+      const result = restamp(dir, ['--layers', '', '--apply', ...extra])
+      assert.notEqual(result.status, 0, result.out)
+      assert.match(result.stderr, /outside/)
+      assert.match(result.stderr, /\.lefthook\/gitleaks\.yml/)
+      assert.ok(existsSync(join(away, '.lefthook/gitleaks.yml')))
+    }
+  })
+
+  it('never creates a file through a symlinked directory, even forced', () => {
+    const dir = stamp(['--flavors', 'web-vite'])
+    const away = outside()
+    symlinkSync(away, join(dir, 'packages'))
+    committed(dir)
+    for (const extra of [[], ['--force']]) {
+      const result = restamp(dir, [
+        '--flavors',
+        'web-vite,api-hono',
+        '--apply',
+        ...extra,
+      ])
+      assert.notEqual(result.status, 0, result.out)
+      assert.match(result.stderr, /outside/)
+      assert.match(result.stderr, /packages\/contracts/)
+      assert.deepEqual(readdirSync(away), [])
+      assert.equal(existsSync(join(dir, 'apps/api')), false)
+    }
+  })
+
+  it('never updates a file through a symlinked directory, even forced', () => {
+    const dir = stamp(PNPM)
+    const away = outside()
+    cpSync(join(dir, '.claude'), join(away, '.claude'), { recursive: true })
+    rmSync(join(dir, '.claude'), { recursive: true })
+    symlinkSync(join(away, '.claude'), join(dir, '.claude'))
+    write(away, '.claude/skills/session-start/SKILL.md', 'mine\n')
+    committed(dir)
+    const result = restamp(dir, ['--apply', '--force'])
+    assert.notEqual(result.status, 0, result.out)
+    assert.match(result.stderr, /outside/)
+    assert.match(result.stderr, /session-start\/SKILL\.md/)
+    assert.equal(read(away, '.claude/skills/session-start/SKILL.md'), 'mine\n')
   })
 
   it('refuses --apply outside a git work tree unless forced', () => {
