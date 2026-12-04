@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR cancels the stale scan; runs on main finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # The CLI from a pinned release, checked against its published checksum:
 # gitleaks-action needs a paid license for organization repos. To upgrade,
 # bump both from the release's gitleaks_<version>_checksums.txt.
@@ -17,7 +22,9 @@ env:
 
 jobs:
   gitleaks:
+    # The install step downloads the linux_x64 build: keep an x64 Linux runner.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # The whole history: a secret removed in a later commit is still there.
       - uses: actions/checkout@v7

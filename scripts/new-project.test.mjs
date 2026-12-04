@@ -165,6 +165,11 @@ describe('composition', () => {
       assert.doesNotMatch(workflow, /gitleaks\/gitleaks-action/)
       assert.match(workflow, /GITLEAKS_VERSION: \d+\.\d+\.\d+/)
       assert.match(workflow, /sha256sum --check/)
+      // Bounded: a hung download or scan can't eat runner minutes, and a
+      // newer push to the same PR cancels the stale run.
+      assert.match(workflow, /timeout-minutes: \d+/)
+      assert.match(workflow, /concurrency:/)
+      assert.match(workflow, /cancel-in-progress:/)
     }
   })
 
