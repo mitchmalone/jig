@@ -244,10 +244,17 @@ if (args.layers.includes('ci')) {
 }
 
 // 3. Toolchain swaps drop the base files that no longer apply. A Bun repo
-// runs on Bun, pinned by .bun-version, so it carries no Node pin.
+// runs on Bun, pinned by .bun-version, so it carries no Node pin, unless it
+// also ships an app that runs on Node.
+const nodeApps = ['www-next', 'api-hono', 'web-vite']
 const dropped = {
   pnpm: [],
-  bun: ['pnpm-workspace.yaml', '.node-version'],
+  bun: [
+    'pnpm-workspace.yaml',
+    ...(args.flavors.some((flavor) => nodeApps.includes(flavor))
+      ? []
+      : ['.node-version']),
+  ],
   swift: ['tsconfig.base.json', 'eslint.config.js'],
 }
 for (const file of dropped[toolchain])

@@ -230,19 +230,40 @@ describe('node version', () => {
     for (const pin of pins) assert.equal(pin, `^${NODE}.0.0`)
   })
 
-  it('pins the Swift stamp too: its tooling runs on Node', { skip: !isMac }, () => {
-    const dir = stampOk('my-thing', SWIFT)
-    assert.equal(read(dir, '.node-version'), `${NODE}\n`)
-    assert.equal(
-      JSON.parse(read(dir, 'package.json')).engines.node,
-      `>=${NODE}`,
-    )
-  })
+  it(
+    'pins the Swift stamp too: its tooling runs on Node',
+    { skip: !isMac },
+    () => {
+      const dir = stampOk('my-thing', SWIFT)
+      assert.equal(read(dir, '.node-version'), `${NODE}\n`)
+      assert.equal(
+        JSON.parse(read(dir, 'package.json')).engines.node,
+        `>=${NODE}`,
+      )
+    },
+  )
 
   it('leaves Node out of a Bun stamp', () => {
     const dir = stampOk('my-thing', BUN)
     assert.equal(existsSync(join(dir, '.node-version')), false)
     assert.equal(JSON.parse(read(dir, 'package.json')).engines.node, undefined)
+  })
+
+  it('keeps the Node pin in a Bun repo that also ships a Node app', () => {
+    for (const app of ['www-next', 'api-hono', 'web-vite']) {
+      const dir = stampOk('my-thing', ['--flavors', `tui-bun,${app}`])
+      assert.equal(read(dir, '.node-version'), `${NODE}\n`, app)
+    }
+  })
+
+  it('pins every app Vercel builds to the Node major', () => {
+    // Vercel ignores .node-version: engines.node in the manifest it builds
+    // from overrides the project's Node setting.
+    const dir = stampOk('my-thing', PNPM)
+    for (const app of ['apps/www', 'apps/web', 'apps/api']) {
+      const manifest = JSON.parse(read(dir, `${app}/package.json`))
+      assert.equal(manifest.engines?.node, `${NODE}.x`, app)
+    }
   })
 
   it('runs the jig itself on the Node it stamps', () => {

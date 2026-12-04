@@ -2,6 +2,9 @@
   "name": "@{{PROJECT_NAME}}/web",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "26.x"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",

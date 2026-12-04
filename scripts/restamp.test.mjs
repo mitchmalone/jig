@@ -392,6 +392,14 @@ describe('re-stamp', () => {
     assert.match(restampOk(dir), /nothing to do/)
   })
 
+  it('gives an older pnpm project the Node pin it lacks', () => {
+    const dir = stamp(PNPM)
+    rmSync(join(dir, '.node-version'))
+    const report = applyOk(dir)
+    assert.match(report, /create +\.node-version/)
+    assert.equal(read(dir, '.node-version'), '26\n')
+  })
+
   it('lets explicit flags change a recorded composition', () => {
     const dir = stamp(['--flavors', 'web-vite'])
     const report = applyOk(dir, ['--layers', 'public'])
