@@ -2,6 +2,14 @@
 
 Append-only, newest first. Decision, context, reasoning. Decided once — don't relitigate.
 
+## 2026-12-05 — A deferral with a trigger is also a Triage item that links to its decision
+
+A decision deferred with a trigger is raised in the backlog as a `Triage` item titled `Deferred: <decision heading>`, the heading without its date. `docs/DECISIONS.md` stays the one source of truth: the decision owns the why and the trigger, and the item's body links to it by date and heading and tracks only the work. `local/session/backlog.md` carries titles only, so the title is what makes a deferral recognisable: `/session-start` matches each `Deferred:` title against the headings in `docs/DECISIONS.md`, which it has already read, and reports whether that trigger has fired. It never promotes the item, which stays the owner of the backlog's call. The standard (Defer with a trigger, The Backlog) and both session commands say so. The rule applies to new deferrals; an existing deferral is raised when a session next works in its area or a new decision supersedes it. Context: decided in practice during Wriker's reconciliation; Mitch approved writing it into the standard. Reasoning: a deferral that is only prose in a decision is never looked at again, while a `Triage` item comes up at every `/session-start`; keeping the trigger in the decision alone means the two can never disagree.
+
+## 2026-12-05 — Standing agent rules live in the project's Operating notes
+
+A project's `AGENTS.md` carries an `## Operating notes` section, stamped with `- None yet.` under a comment saying what belongs there: standing rules for how any agent acts in the repo, such as what not to do in production. Invariants are properties of the product and its code; operating notes are rules about how agents act. Operating notes sit in layering tier 2, where the most specific rule wins, so a note that relaxed the standard would override it silently; they may only add constraints, and anything that relaxes the standard is a `DEVIATIONS.md` entry. Adding or changing a note needs the owner's explicit word, like a decision. A workaround is a learning and goes to the Board, not here. The standard (layering tier 2), the section's comment in the template and `/session-start` say so. Context: decided in practice during Wriker's reconciliation; Mitch approved writing it into the standard. Reasoning: `AGENTS.md` is the one project file every session reads in full, so a rule kept there cannot be missed, while the Board's learning index shows only headlines. Existing projects get the section by adding it by hand: `AGENTS.md` is project-owned and a re-stamp never touches it.
+
 ## 2026-12-05 — A re-stamp that changes the composition adds the new parts' files and names what the dropped parts left
 
 Decision: when `--flavors` or `--layers` differ from `.jig.json`, `scripts/restamp.mjs` also stamps the recorded composition from the same jig and compares the two file sets. A file only the new one has is created where the repo has nothing at that path, whatever its owner, but never into an app or package directory the repo already has. A file only the recorded one has is removed when jig-owned, under the usual refusals; anything else it left, and its `package.json` scripts and dependencies, is listed and never deleted. A recorded composition that can't be stamped stops the re-stamp; the fix is to edit `.jig.json` by hand. `--apply` refuses, `--force` or not, a write through a symlinked directory that leads outside the repo, and without `--force` one through a symlinked directory inside it.
@@ -39,6 +47,7 @@ The `public` layer ships `.github/workflows/gitleaks.yml` beside its lefthook fr
 ||||||| parent of 1563767 (feat(template): move to node 26 via a jig-owned .node-version)
 ||||||| parent of abf041f (feat(session): set --file replaces or appends an item body)
 ||||||| parent of cd76e2f (fix(restamp): add and drop files when the composition changes)
+||||||| parent of 9e93afb (docs(session): deferred work goes to triage; read operating notes)
 
 ## 2026-11-27 — Reconciliation is a re-stamp: `scripts/restamp.mjs`, file ownership in one list, the stamp recorded in `.jig.json`
 
