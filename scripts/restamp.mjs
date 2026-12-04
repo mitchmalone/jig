@@ -8,13 +8,18 @@
 //     [--name n] [--title "T"] [--bundle-id id]   # when they can't be read back
 //     [--reference <dir>]   # keep the fresh stamp it compares against
 //     [--force]             # write anyway: uncommitted or ignored changes,
-//                           # symlinks, a target outside git
+//                           # symlinks, a target outside git. Never through
+//                           # a symlinked directory that leads out of the repo
 //
 // It stamps the project's composition afresh into a scratch directory and
 // compares, by owner (scripts/restamp-rules.mjs):
 //   jig-owned      replaced whole with --apply
 //   shared         never written; how each differs from the jig is reported
 //   project-owned  never touched, except by the listed migrations
+// When the flags change the recorded composition, the recorded one is stamped
+// too: an added part's files are created where the repo has none (never over
+// a file, never into an app it already has), a dropped part's jig-owned files
+// are removed, and the rest it left is reported, never deleted.
 // Zero dependencies; bare Node and git.
 import { spawnSync } from 'node:child_process'
 import {
@@ -24,15 +29,21 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withoutRepoGitEnv } from './git-env.mjs'
-import { MIGRATIONS, classify, ownedDirectories } from './restamp-rules.mjs'
+import {
+  MIGRATIONS,
+  OWNED,
+  classify,
+  ownedDirectories,
+} from './restamp-rules.mjs'
 
 const generator = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -106,15 +117,16 @@ const bundleId =
 
 // --- the reference: today's stamp of the same composition --------------------
 
-const scratch = args.reference
-  ? null
-  : mkdtempSync(join(tmpdir(), 'jig-restamp-'))
-const reference = args.reference ? resolve(args.reference) : join(scratch, name)
-const cleanUp = () => scratch && rmSync(scratch, { recursive: true, force: true })
+const scratch = mkdtempSync(join(tmpdir(), 'jig-restamp-'))
+const reference = args.reference
+  ? resolve(args.reference)
+  : join(scratch, 'current', name)
+const cleanUp = () => rmSync(scratch, { recursive: true, force: true })
 // Every exit, a fail() or a throw included, takes the scratch stamp with it.
 process.on('exit', cleanUp)
 
-{
+// Returns the generator's complaint, or null when the stamp was made.
+function stampInto(dir, withFlavors, withLayers) {
   const optional = (flag, value) => (value ? [flag, value] : [])
   const stamped = spawnSync(
     process.execPath,
@@ -123,12 +135,12 @@ process.on('exit', cleanUp)
       '--name',
       name,
       '--dir',
-      reference,
+      dir,
       '--no-git',
       '--flavors',
-      flavors.join(','),
+      withFlavors.join(','),
       '--layers',
-      layers.join(','),
+      withLayers.join(','),
       ...optional('--title', title),
       ...optional('--bundle-id', bundleId),
       ...optional('--board-scope', sessionConfig?.board?.scope),
@@ -136,9 +148,57 @@ process.on('exit', cleanUp)
     ],
     { encoding: 'utf8', env: withoutRepoGitEnv() },
   )
-  if (stamped.status !== 0) {
-    fail(`could not stamp the reference:\n${stamped.stderr.trim()}`)
-  }
+  return stamped.status === 0 ? null : stamped.stderr.trim()
+}
+{
+  const problem = stampInto(reference, flavors, layers)
+  if (problem) fail(`could not stamp the reference:\n${problem}`)
+}
+
+// A changed composition: the recorded one is stamped from this jig too, so
+// what an added part brings and what a dropped part leaves can be named.
+// Without a record there is no earlier composition to compare with. A
+// recorded part this jig no longer has is named and left out of that stamp.
+const templateRoot = join(dirname(generator), '..', 'template')
+const inJig = (kind) => {
+  const parts = readdirSync(join(templateRoot, kind), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+  return (part) => parts.includes(part)
+}
+const isFlavor = inJig('flavors')
+const isLayer = inJig('layers')
+const recordedAll = {
+  flavors: record?.flavors ?? flavors,
+  layers: record?.layers ?? layers,
+}
+const vanished = [
+  ...recordedAll.flavors.filter((part) => !isFlavor(part)),
+  ...recordedAll.layers.filter((part) => !isLayer(part)),
+]
+const recordedFlavors = recordedAll.flavors.filter(isFlavor)
+const recordedLayers = recordedAll.layers.filter(isLayer)
+const added = [
+  ...flavors.filter((part) => !recordedFlavors.includes(part)),
+  ...layers.filter((part) => !recordedLayers.includes(part)),
+]
+const dropped = [
+  ...recordedFlavors.filter((part) => !flavors.includes(part)),
+  ...recordedLayers.filter((part) => !layers.includes(part)),
+]
+const previous =
+  added.length > 0 || dropped.length > 0
+    ? join(scratch, 'recorded', name)
+    : null
+// A recorded composition today's generator refuses (a combination it no
+// longer allows, a Swift stamp off a Mac) can't be compared with, and the
+// record is the only place the dropped parts are named: stop, never guess.
+if (previous) {
+  const problem = stampInto(previous, recordedFlavors, recordedLayers)
+  if (problem)
+    fail(
+      `could not stamp the recorded composition (flavors ${recordedAll.flavors.join(', ') || '(none)'} · layers ${recordedAll.layers.join(', ') || '(none)'}), so what the added parts bring and the dropped parts leave can't be told:\n${problem}\nTo go on without it, remove what the dropped parts left by hand, edit .jig.json to a composition this jig can stamp, commit, and re-run`,
+    )
 }
 
 // --- compare ----------------------------------------------------------------
@@ -161,16 +221,59 @@ const lstat = (path) => {
 const here = (path) => lstat(path) !== null
 const isLink = (path) => lstat(path)?.isSymbolicLink() ?? false
 
+// Where a write lands: the real directory it is made in, or, for a create,
+// the nearest one that exists. Through a symlinked directory it is 'linked'
+// (git does not look past one, so the uncommitted check can't vouch for it)
+// or, when that leads out of the repo, 'outside'. Otherwise null.
+const realTarget = realpathSync.native(target)
+function landing(path) {
+  let dir = dirname(join(target, path))
+  while (dir !== target) {
+    try {
+      lstatSync(dir)
+      break
+    } catch {
+      dir = dirname(dir)
+    }
+  }
+  let real
+  try {
+    real = realpathSync.native(dir)
+  } catch {
+    return 'outside' // a dangling symlink: it leads nowhere we can check
+  }
+  const inside = relative(realTarget, real)
+  if (inside === '..' || inside.startsWith('../') || isAbsolute(inside))
+    return 'outside'
+  return inside === relative(target, dir) ? null : 'linked'
+}
+
 // A calling git hook exports GIT_DIR (and more in a worktree), which would
 // point git at the hook's repo instead of the project.
 const git = (gitArgs, cwd) =>
   spawnSync('git', gitArgs, { cwd, env: withoutRepoGitEnv(), encoding: 'utf8' })
 
-const writes = [] // { path, action: 'create' | 'update' | 'remove' | 'migrate', content?, note? }
+// Files the new composition has and the recorded one lacks, and the reverse.
+// The parts were named on the command line; the report doesn't say which
+// part each file came with.
+const ADDED = ' (added by the composition change)'
+const DROPPED = ' (dropped by the composition change)'
+const fresh = new Set(
+  previous ? filesUnder(reference).filter((path) => !existsSync(join(previous, path))) : [],
+)
+const gone = previous
+  ? filesUnder(previous)
+      .filter((path) => !existsSync(join(reference, path)))
+      .sort()
+  : []
+
+const writes = [] // { path, action: 'create' | 'update' | 'remove' | 'migrate', owner, content?, note?, why? }
 const shared = [] // { path, lines: [] }
 const missingShared = []
 const absentProject = []
 const unclassified = []
+const leftovers = [] // { path, why }: what a dropped part left, never deleted
+const occupied = [] // { path, why }: an added part's app the repo already has
 let ownedCurrent = 0
 
 // package.json: only what the jig asks for. What the project added is its own.
@@ -237,12 +340,24 @@ const drift = (path) =>
 
 for (const path of filesUnder(reference).sort()) {
   const owner = classify(path)
+  const content = text(reference, path)
+  const why = fresh.has(path) ? ADDED : ''
   if (owner === 'owned') {
-    const content = text(reference, path)
-    if (!here(path)) writes.push({ path, action: 'create', content })
+    if (!here(path)) writes.push({ path, action: 'create', owner, content, why })
     else if (!existsSync(join(target, path)) || text(target, path) !== content)
-      writes.push({ path, action: 'update', content })
+      writes.push({ path, action: 'update', owner, content })
     else ownedCurrent++
+  } else if (fresh.has(path) && !here(path)) {
+    // A part this re-stamp adds: its starting files are stamped where the
+    // repo has nothing, as a fresh stamp would. Never over a file, and
+    // never into an app or package the repo already has: half a stamped
+    // app mixed into someone's own is worse than none.
+    if (owner === 'unclassified') unclassified.push(path)
+    const app = path.match(/^(?:apps|packages)\/[^/]+\//)?.[0]
+    if (app && here(app.slice(0, -1))) {
+      if (!occupied.some((left) => left.path === app))
+        occupied.push({ path: app, why })
+    } else writes.push({ path, action: 'create', owner, content, why })
   } else if (owner === 'shared' || owner === 'unclassified') {
     if (owner === 'unclassified') unclassified.push(path)
     if (!here(path)) {
@@ -258,16 +373,67 @@ for (const path of filesUnder(reference).sort()) {
   }
 }
 
+// A part this re-stamp drops: the jig-owned files only it shipped go, like
+// any file the jig stops shipping. The rest (an app, a workflow, a licence)
+// is the project's to remove: named, never deleted. One line per app or
+// package the new composition no longer has, not one per file in it.
+for (const path of gone) {
+  if (!here(path)) continue
+  if (classify(path) === 'owned') {
+    writes.push({ path, action: 'remove', owner: 'owned', why: DROPPED })
+    continue
+  }
+  const app = path.match(/^(?:apps|packages)\/[^/]+\//)?.[0]
+  const named = app && filesUnder(reference, app).length === 0 ? app : path
+  if (!leftovers.some((left) => left.path === named))
+    leftovers.push({ path: named, why: DROPPED })
+}
+
+// A dropped part's package.json scripts and dependencies, still here (a
+// script calling a file that just went): the shared report can't show them.
+for (const path of previous ? filesUnder(previous).sort() : []) {
+  if (!/(^|\/)package\.json$/.test(path)) continue
+  if (!existsSync(join(reference, path)) || !existsSync(join(target, path)))
+    continue
+  const json = (root) => {
+    try {
+      return JSON.parse(text(root, path))
+    } catch {
+      return {} // not valid JSON here: the shared report says so
+    }
+  }
+  const [then, now, mine] = [previous, reference, target].map(json)
+  for (const group of ['scripts', 'dependencies', 'devDependencies'])
+    for (const key of Object.keys(then[group] ?? {}))
+      if (now[group]?.[key] === undefined && mine[group]?.[key] !== undefined)
+        leftovers.push({ path: `${path}: ${group}.${key}`, why: DROPPED })
+}
+
+// A recorded part this jig no longer has can't be stamped: of what it left,
+// only the jig-owned files the new stamp lacks can be named. Never removed.
+if (vanished.length > 0)
+  for (const path of OWNED.filter((pattern) => !pattern.endsWith('/')))
+    if (
+      here(path) &&
+      !existsSync(join(reference, path)) &&
+      !writes.some((write) => write.path === path)
+    )
+      leftovers.push({ path, why: ' (jig-owned, not in this stamp)' })
+
 // A jig-owned directory is replaced whole: what the jig no longer ships goes.
 for (const dir of ownedDirectories)
   for (const path of filesUnder(target, dir))
-    if (!existsSync(join(reference, path))) writes.push({ path, action: 'remove' })
+    if (
+      !existsSync(join(reference, path)) &&
+      !writes.some((write) => write.path === path)
+    )
+      writes.push({ path, action: 'remove', owner: 'owned' })
 
 for (const { file, summary, migrate } of MIGRATIONS) {
   if (!here(file)) continue
   const content = migrate(text(target, file))
   if (content !== null)
-    writes.push({ path: file, action: 'migrate', content, note: summary })
+    writes.push({ path: file, action: 'migrate', owner: 'project', content, note: summary })
 }
 
 // --- report -----------------------------------------------------------------
@@ -285,10 +451,46 @@ out.push(`  this jig:     ${version(jigNow)}`)
 out.push(`  flavors:      ${flavors.join(', ') || '(none)'}`)
 out.push(`  layers:       ${layers.join(', ') || '(none)'}`)
 
+if (added.length > 0 || dropped.length > 0 || vanished.length > 0)
+  out.push(
+    `  recorded:     flavors ${recordedAll.flavors.join(', ') || '(none)'} · layers ${recordedAll.layers.join(', ') || '(none)'}`,
+  )
+for (const part of vanished)
+  out.push(
+    `  dropped:      ${part} is no longer in the jig; of what it left, only jig-owned files are listed`,
+  )
+
+const caveat = (path) =>
+  ({
+    outside:
+      ' (outside this repo through a symlinked directory: --apply refuses it)',
+    linked: ' (under a symlinked directory: --apply refuses it without --force)',
+  })[landing(path)] ??
+  (isLink(path) ? ' (a symlink here: --apply refuses it without --force)' : '')
+
 out.push('', `jig-owned: replaced whole${args.apply ? '' : ' with --apply'}`)
-for (const { path, action } of writes.filter((write) => write.action !== 'migrate'))
-  out.push(`  ${action.padEnd(8)}${path}${isLink(path) ? ' (a symlink here: --apply refuses it without --force)' : ''}`)
+for (const { path, action, why = '' } of writes.filter((write) => write.owner === 'owned'))
+  out.push(`  ${action.padEnd(8)}${path}${why}${caveat(path)}`)
 out.push(`  ${ownedCurrent} already current`)
+
+const started = writes.filter(
+  (write) => write.action === 'create' && write.owner !== 'owned',
+)
+if (started.length > 0 || occupied.length > 0) {
+  out.push(
+    '',
+    `added to the composition: stamped where this repo has no file${args.apply ? '' : ', with --apply'}`,
+  )
+  for (const { path, why } of started)
+    out.push(`  create  ${path}${why}${caveat(path)}`)
+  for (const { path, why } of occupied)
+    out.push(`  skip    ${path}${why}: exists here; not stamped into`)
+}
+
+if (leftovers.length > 0) {
+  out.push('', 'dropped from the composition: never deleted. Remove what this repo no longer uses')
+  for (const { path, why } of leftovers) out.push(`  left    ${path}${why}`)
+}
 
 const migrations = writes.filter((write) => write.action === 'migrate')
 if (migrations.length > 0) {
@@ -319,18 +521,43 @@ const clean =
   writes.length === 0 &&
   shared.length === 0 &&
   missingShared.length === 0 &&
-  absentProject.length === 0
+  absentProject.length === 0 &&
+  leftovers.length === 0 &&
+  occupied.length === 0 &&
+  vanished.length === 0
 
 // --- apply ------------------------------------------------------------------
+
+// A write that lands outside the repo, through a symlinked directory, is
+// refused even with --force: git cannot get it back, and it is not the
+// project's file to change.
+if (args.apply) {
+  const away = writes
+    .filter(({ path }) => landing(path) === 'outside')
+    .map(({ path }) => path)
+  if (away.length > 0)
+    fail(
+      `these paths lead outside ${target} through a symlinked directory, and --apply would write or remove there; --force does not override this. Replace the symlinked directory with a real one first:\n${away.join('\n')}`,
+    )
+}
 
 // What --apply would lose without git to get it back: a change not
 // committed (staged, unstaged, untracked, deleted), a gitignored file, or a
 // symlink the project chose (writing through it would change its target).
+// git does not look past a symlinked directory, so a write under one, even
+// inside the repo, is one it can't vouch for.
 if (args.apply && writes.length > 0 && !args.force) {
   const links = writes.filter(({ path }) => isLink(path)).map(({ path }) => path)
   if (links.length > 0)
     fail(
       `these jig-owned paths are symlinks here, and --apply would write through them; replace them with files, or pass --force to replace the links:\n${links.join('\n')}`,
+    )
+  const linked = writes
+    .filter(({ path }) => landing(path) === 'linked')
+    .map(({ path }) => path)
+  if (linked.length > 0)
+    fail(
+      `these paths are under a symlinked directory, where git can't see uncommitted changes, and --apply would write or remove them; replace the symlinked directory with a real one, or pass --force:\n${linked.join('\n')}`,
     )
   const inRepo =
     git(['rev-parse', '--is-inside-work-tree'], target).stdout?.trim() === 'true'
@@ -358,8 +585,14 @@ if (args.apply && writes.length > 0 && !args.force) {
     )
 }
 
+// The new record goes last: if a write fails, the old one still names the
+// composition, so a re-run lists what the dropped parts left again.
+const isRecord = (write) => write.path === '.jig.json'
 if (args.apply)
-  for (const { path, action, content } of writes) {
+  for (const { path, action, content } of [
+    ...writes.filter((write) => !isRecord(write)),
+    ...writes.filter(isRecord),
+  ]) {
     const file = join(target, path)
     if (action === 'remove' || isLink(path)) rmSync(file)
     if (action !== 'remove') {
@@ -375,10 +608,10 @@ else if (args.apply && writes.length > 0)
     `applied ${writes.length} change${writes.length === 1 ? '' : 's'}. Merge the shared files, run the project's verify, and commit`,
   )
 else if (writes.length > 0)
-  out.push(`dry run: nothing written. Re-run with --apply to make the ${writes.length} jig-owned change${writes.length === 1 ? '' : 's'}`)
+  out.push(`dry run: nothing written. Re-run with --apply to make the ${writes.length} change${writes.length === 1 ? '' : 's'} listed`)
 else
   out.push(
-    `${args.apply ? 'nothing written' : 'dry run'}: the jig-owned files are current; what is listed above is for you to merge`,
+    `${args.apply ? 'nothing written' : 'dry run'}: the jig-owned files are current; what is listed above is for you to merge or remove`,
   )
 
 if (args.reference) out.push(`reference stamp kept at ${reference}`)

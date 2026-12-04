@@ -404,8 +404,171 @@ describe('re-stamp', () => {
     const dir = stamp(['--flavors', 'web-vite'])
     const report = applyOk(dir, ['--layers', 'public'])
     assert.match(report, /create +\.lefthook\/gitleaks\.yml/)
-    assert.match(report, /missing +CONTRIBUTING\.md/)
+    assert.match(report, /create +CONTRIBUTING\.md \(added by the composition change\)/)
+    assert.ok(existsSync(join(dir, 'CONTRIBUTING.md')))
     assert.deepEqual(JSON.parse(read(dir, '.jig.json')).layers, ['public'])
+  })
+
+  it('creates the files a newly added flavor ships', () => {
+    const fresh = snapshot(stamp(['--flavors', 'web-vite,api-hono']))
+    const dir = stamp(['--flavors', 'web-vite'])
+    const added = ['--flavors', 'web-vite,api-hono']
+    const dry = restampOk(dir, added)
+    assert.match(dry, /create +apps\/api\/package\.json \(added by the composition change\)/)
+    assert.match(dry, /create +packages\/contracts\/package\.json \(added by the composition change\)/)
+    assert.match(dry, /create +vercel\.json \(added by the composition change\)/)
+    assert.equal(existsSync(join(dir, 'apps/api')), false)
+
+    applyOk(dir, added)
+    for (const path of Object.keys(fresh).filter((path) =>
+      /^(apps\/api|packages)\//.test(path),
+    ))
+      assert.equal(read(dir, path), fresh[path], path)
+    assert.equal(read(dir, 'vercel.json'), fresh['vercel.json'])
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).flavors, [
+      'web-vite',
+      'api-hono',
+    ])
+    assert.match(restampOk(dir), /nothing to do/)
+  })
+
+  it('never stamps into an app or package the repo already has', () => {
+    const dir = stamp(['--flavors', 'web-vite'])
+    write(dir, 'apps/api/src/index.ts', 'export const mine = 1\n')
+    const report = applyOk(dir, ['--flavors', 'web-vite,api-hono'])
+    assert.match(
+      report,
+      /apps\/api\/ \(added by the composition change\): exists here; not stamped into/,
+    )
+    assert.doesNotMatch(report, /create +apps\/api\//)
+    assert.match(report, /create +packages\/contracts\/package\.json/)
+    assert.deepEqual(
+      Object.keys(snapshot(dir)).filter((path) => path.startsWith('apps/api/')),
+      ['apps/api/src/index.ts'],
+    )
+    assert.equal(read(dir, 'apps/api/src/index.ts'), 'export const mine = 1\n')
+    assert.ok(existsSync(join(dir, 'packages/contracts/package.json')))
+  })
+
+  it('re-stamps a project named previous', () => {
+    const dir = stamp(['--flavors', 'web-vite'], 'previous')
+    const report = restampOk(dir, ['--layers', 'public'])
+    assert.match(report, /create +CONTRIBUTING\.md \(added by the composition change\)/)
+  })
+
+  it('names recorded parts the jig no longer has, and drops them', () => {
+    const dir = stamp(['--flavors', 'web-vite,api-hono'])
+    edit(dir, '.jig.json', (text) =>
+      text.replace('"api-hono"]', '"api-hono", "old-flavor"]'),
+    )
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).flavors, [
+      'web-vite',
+      'api-hono',
+      'old-flavor',
+    ])
+    const report = applyOk(dir, ['--flavors', 'web-vite'])
+    assert.match(report, /old-flavor.*no longer in the jig/)
+    assert.match(report, /left +apps\/api\/ \(dropped by the composition change\)/)
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).flavors, ['web-vite'])
+  })
+
+  it('refuses when the recorded composition cannot be stamped', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'ci'])
+    // A combination today's generator refuses (a Swift stamp needs a Mac).
+    edit(dir, '.jig.json', (text) =>
+      text.replace('"web-vite"]', '"web-vite", "desktop-swift"]'),
+    )
+    const before = read(dir, '.jig.json')
+    for (const extra of [[], ['--apply'], ['--apply', '--force']]) {
+      const result = restamp(dir, ['--flavors', 'web-vite', ...extra])
+      assert.notEqual(result.status, 0, result.out)
+      assert.match(result.stderr, /could not stamp the recorded composition/)
+      assert.match(result.stderr, /edit \.jig\.json/)
+      assert.doesNotMatch(result.stderr, /pass --force/)
+      assert.equal(read(dir, '.jig.json'), before)
+    }
+  })
+
+  it('names the jig-owned files a part the jig no longer has left', () => {
+    const dir = stamp(['--flavors', 'web-vite,desktop-tauri'])
+    edit(dir, '.jig.json', (text) =>
+      text.replace('"desktop-tauri"', '"old-tauri"'),
+    )
+    const report = applyOk(dir, ['--flavors', 'web-vite'])
+    assert.match(report, /old-tauri.*no longer in the jig/)
+    assert.match(report, /left +docs\/RUST\.md \(jig-owned, not in this stamp\)/)
+    assert.ok(existsSync(join(dir, 'docs/RUST.md')))
+  })
+
+  it('names package.json entries a dropped part brought', () => {
+    const dir = stamp(['--flavors', 'tui-bun'])
+    const report = restampOk(dir, ['--flavors', ''])
+    assert.match(
+      report,
+      /devDependencies\.@types\/bun.*\(dropped by the composition change\)/,
+    )
+    // What the new stamp still has is not dropped.
+    assert.doesNotMatch(report, /devDependencies\.eslint.*dropped/)
+  })
+
+  it('names the scripts a dropped Swift flavor brought', { skip: !isMac }, () => {
+    const dir = stamp(['--flavors', 'desktop-swift'])
+    const report = restampOk(dir, ['--flavors', ''])
+    for (const script of ['generate', 'start', 'xcode'])
+      assert.match(
+        report,
+        new RegExp(`scripts\\.${script}.*\\(dropped by the composition change\\)`),
+      )
+  })
+
+  it('removes jig-owned files only a dropped layer shipped', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'ci,public'])
+    const dropped = ['--layers', 'ci']
+    const dry = restampOk(dir, dropped)
+    assert.match(dry, /remove +\.lefthook\/gitleaks\.yml \(dropped by the composition change\)/)
+    assert.ok(existsSync(join(dir, '.lefthook/gitleaks.yml')))
+
+    applyOk(dir, dropped)
+    assert.equal(existsSync(join(dir, '.lefthook/gitleaks.yml')), false)
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).layers, ['ci'])
+  })
+
+  it('refuses to remove a dropped layer file with uncommitted changes', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'public'])
+    applyOk(dir) // commits the stamp
+    edit(dir, '.lefthook/gitleaks.yml', (text) => `${text}# mine\n`)
+    const result = restamp(dir, ['--layers', '', '--apply'])
+    assert.notEqual(result.status, 0, result.out)
+    assert.match(result.stderr, /uncommitted/)
+    assert.match(result.stderr, /\.lefthook\/gitleaks\.yml/)
+    assert.match(read(dir, '.lefthook/gitleaks.yml'), /# mine/)
+  })
+
+  it('reports, never deletes, project and shared files of a dropped part', () => {
+    const dir = stamp(['--flavors', 'www-next,web-vite,api-hono', '--layers', 'public'])
+    const dropped = ['--flavors', 'web-vite', '--layers', '']
+    const before = snapshot(dir)
+    const report = applyOk(dir, dropped)
+    for (const path of [
+      'apps/www/',
+      'apps/api/',
+      'packages/contracts/',
+      'vercel.json',
+      'LICENSE',
+      'CONTRIBUTING.md',
+    ])
+      assert.match(
+        report,
+        new RegExp(
+          `left +${path.replaceAll('.', '\\.')} \\(dropped by the composition change\\)`,
+        ),
+      )
+    // One line per app, not per file.
+    assert.doesNotMatch(report, /left +apps\/www\/.+\//)
+    for (const path of Object.keys(before).filter(
+      (path) => classify(path) !== 'owned',
+    ))
+      assert.equal(read(dir, path), before[path], path)
   })
 
   it('re-stamps a Swift repo', { skip: !isMac }, () => {
@@ -543,6 +706,129 @@ describe('apply safety', () => {
     assert.match(result.stderr, /symlink/)
     assert.equal(read(dir, 'AGENTS.md'), agents)
     assert.ok(lstatSync(join(dir, 'CLAUDE.md')).isSymbolicLink())
+  })
+
+  // A symlinked directory leads out of the repo, and git does not see past it.
+  const outside = () => {
+    const dir = join(scratch, `outside-${counter++}`)
+    mkdirSync(dir)
+    return dir
+  }
+
+  it('never removes a file through a symlinked directory, even forced', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'public'])
+    const away = outside()
+    cpSync(join(dir, '.lefthook'), join(away, '.lefthook'), { recursive: true })
+    rmSync(join(dir, '.lefthook'), { recursive: true })
+    symlinkSync(join(away, '.lefthook'), join(dir, '.lefthook'))
+    committed(dir)
+    for (const extra of [[], ['--force']]) {
+      const result = restamp(dir, ['--layers', '', '--apply', ...extra])
+      assert.notEqual(result.status, 0, result.out)
+      assert.match(result.stderr, /outside/)
+      assert.match(result.stderr, /\.lefthook\/gitleaks\.yml/)
+      assert.ok(existsSync(join(away, '.lefthook/gitleaks.yml')))
+    }
+  })
+
+  it('never creates a file through a symlinked directory, even forced', () => {
+    const dir = stamp(['--flavors', 'web-vite'])
+    const away = outside()
+    symlinkSync(away, join(dir, 'packages'))
+    committed(dir)
+    for (const extra of [[], ['--force']]) {
+      const result = restamp(dir, [
+        '--flavors',
+        'web-vite,api-hono',
+        '--apply',
+        ...extra,
+      ])
+      assert.notEqual(result.status, 0, result.out)
+      assert.match(result.stderr, /outside/)
+      assert.match(result.stderr, /packages\/contracts/)
+      assert.deepEqual(readdirSync(away), [])
+      assert.equal(existsSync(join(dir, 'apps/api')), false)
+    }
+  })
+
+  it('never updates a file through a symlinked directory, even forced', () => {
+    const dir = stamp(PNPM)
+    const away = outside()
+    cpSync(join(dir, '.claude'), join(away, '.claude'), { recursive: true })
+    rmSync(join(dir, '.claude'), { recursive: true })
+    symlinkSync(join(away, '.claude'), join(dir, '.claude'))
+    write(away, '.claude/skills/session-start/SKILL.md', 'mine\n')
+    committed(dir)
+    const result = restamp(dir, ['--apply', '--force'])
+    assert.notEqual(result.status, 0, result.out)
+    assert.match(result.stderr, /outside/)
+    assert.match(result.stderr, /session-start\/SKILL\.md/)
+    assert.equal(read(away, '.claude/skills/session-start/SKILL.md'), 'mine\n')
+  })
+
+  // git does not look past a symlinked directory, even one inside the repo,
+  // so it cannot vouch for what --apply would change under it.
+  const relink = (dir, from, to) => {
+    cpSync(join(dir, from), join(dir, to), { recursive: true })
+    rmSync(join(dir, from), { recursive: true })
+    symlinkSync(to, join(dir, from))
+  }
+
+  it('refuses to remove a file under a symlinked directory unless forced', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'public'])
+    relink(dir, '.lefthook', 'apps/web/hooks')
+    committed(dir)
+    write(dir, 'apps/web/hooks/gitleaks.yml', 'mine\n')
+    const result = restamp(dir, ['--layers', '', '--apply'])
+    assert.notEqual(result.status, 0, result.out)
+    assert.match(result.stderr, /symlinked directory/)
+    assert.match(result.stderr, /\.lefthook\/gitleaks\.yml/)
+    assert.equal(read(dir, 'apps/web/hooks/gitleaks.yml'), 'mine\n')
+  })
+
+  it('refuses to update a file under a symlinked directory unless forced', () => {
+    const dir = stamp(PNPM)
+    relink(dir, '.claude', 'real-claude')
+    committed(dir)
+    const path = 'real-claude/skills/session-start/SKILL.md'
+    edit(dir, path, (text) => `${text}mine\n`)
+    assert.match(
+      restampOk(dir),
+      /update +\.claude\/skills\/session-start\/SKILL\.md \(under a symlinked directory/,
+    )
+    const result = restamp(dir, ['--apply'])
+    assert.notEqual(result.status, 0, result.out)
+    assert.match(result.stderr, /symlinked directory/)
+    assert.match(read(dir, path), /mine/)
+  })
+
+  it('writes the new record last, so a failed write keeps the old one', () => {
+    const dir = stamp(['--flavors', 'web-vite', '--layers', 'public'])
+    // A directory where the dropped layer's file was: removing it throws.
+    rmSync(join(dir, '.lefthook/gitleaks.yml'))
+    write(dir, '.lefthook/gitleaks.yml/kept', 'x\n')
+    committed(dir)
+    const before = read(dir, '.jig.json')
+    const result = restamp(dir, ['--layers', '', '--apply'])
+    assert.notEqual(result.status, 0, result.out)
+    assert.equal(read(dir, '.jig.json'), before)
+  })
+
+  it('knows a symlink inside the repo when the path is cased differently', {
+    skip: !isMac,
+  }, () => {
+    const dir = stamp(PNPM)
+    // A case-insensitive volume answers to either case; the link names the
+    // repo in its real case, the command line in another.
+    const cased = join(dirname(dir), relative(dirname(dir), dir).toUpperCase())
+    if (!existsSync(cased)) return
+    cpSync(join(dir, '.claude'), join(dir, 'real-claude'), { recursive: true })
+    rmSync(join(dir, '.claude'), { recursive: true })
+    symlinkSync(join(dir, 'real-claude'), join(dir, '.claude'))
+    write(dir, 'real-claude/skills/session-start/SKILL.md', 'mine\n')
+    const result = restamp(cased, ['--apply', '--force'])
+    assert.equal(result.status, 0, result.out)
+    assert.notEqual(read(dir, 'real-claude/skills/session-start/SKILL.md'), 'mine\n')
   })
 
   it('refuses --apply outside a git work tree unless forced', () => {

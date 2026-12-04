@@ -54,7 +54,9 @@ export const SHARED = [
 ]
 
 // The project's: stamped once as a starting point, never read or written
-// again. A re-stamp only says when one outside apps/ and packages/ is absent.
+// again. A re-stamp only says when one outside apps/ and packages/ is absent,
+// and stamps the starting files of a flavor or layer it adds where the repo
+// has nothing at that path.
 export const PROJECT = [
   'AGENTS.md',
   'DEVIATIONS.md',
