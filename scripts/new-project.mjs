@@ -5,7 +5,14 @@
 //     [--flavors www-next,api-hono] [--layers ci,public] \
 //     [--title "My Thing"] [--author "Name"] \
 //     [--bundle-id com.example.my-thing] [--no-git] [--verify] \
-//     [--board-scope team] [--backlog notion-data-source-id]
+//     [--board-scope team] [--backlog notion-data-source-id] \
+//     [--port-base 13500] [--registry path/to/ports.json] [--no-ports]
+//
+// Each project gets a block of local ports from the jig's port registry
+// (ports.json): the next free one, or --port-base. The stamp records the new
+// block there, and the person stamping commits it in the jig. --registry
+// points elsewhere (tests, smoke stamps); --no-ports stamps without a block
+// (a re-stamp's reference for a repo stamped before the registry).
 //
 // Compose order: base → flavors → layers (later files overwrite earlier).
 // Bringing an existing project to a later jig is scripts/restamp.mjs.
@@ -26,6 +33,7 @@ import {
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withoutRepoGitEnv } from './git-env.mjs'
+import { claimBlock, formatRegistry, readRegistry } from './ports.mjs'
 import { xcodeStatus } from './xcode-status.mjs'
 
 const jigRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -37,7 +45,13 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const args = { flavors: [], layers: [], git: true, verify: false }
+  const args = {
+    flavors: [],
+    layers: [],
+    git: true,
+    verify: false,
+    ports: true,
+  }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     const value = () => argv[++i] ?? fail(`${arg} needs a value`)
@@ -52,6 +66,9 @@ function parseArgs(argv) {
     else if (arg === '--bundle-id') args.bundleId = value()
     else if (arg === '--board-scope') args.boardScope = value()
     else if (arg === '--backlog') args.backlog = value()
+    else if (arg === '--port-base') args.portBase = Number(value())
+    else if (arg === '--registry') args.registry = value()
+    else if (arg === '--no-ports') args.ports = false
     else if (arg === '--no-git') args.git = false
     else if (arg === '--verify') args.verify = true
     else fail(`unknown argument: ${arg}`)
@@ -155,6 +172,58 @@ if (args.verify && toolchain === 'swift') {
   if (!xcode.ok) fail(`--verify on a Swift stamp needs Xcode. ${xcode.reason}`)
 }
 
+// --- ports -----------------------------------------------------------------
+
+// Where each dev server sits in the project's block. The rest of the block is
+// the project's for anything else it runs locally.
+const PORT_SLOTS = [
+  { slot: 'www', offset: 0, flavor: 'www-next', server: 'Next' },
+  { slot: 'web', offset: 1, flavor: 'web-vite', server: 'Vite' },
+  { slot: 'api', offset: 2, flavor: 'api-hono', server: 'Hono' },
+]
+// The frameworks' own defaults, for a stamp without a block.
+const DEFAULT_PORTS = { www: 3000, web: 5173, api: 8787 }
+
+if (!args.ports && args.portBase !== undefined)
+  fail('--port-base and --no-ports contradict each other')
+const registryPath = resolve(args.registry ?? join(jigRoot, 'ports.json'))
+// Claimed before anything is written, so a clash leaves no half stamp.
+const portBlock = (() => {
+  if (!args.ports) return null
+  try {
+    const registry = readRegistry(registryPath)
+    const { base, isNew } = claimBlock(registry, args.name, args.portBase)
+    return { registry, base, isNew, size: registry.blockSize }
+  } catch (error) {
+    return fail(error.message)
+  }
+})()
+const portOf = (slot) =>
+  portBlock
+    ? portBlock.base + PORT_SLOTS.find((entry) => entry.slot === slot).offset
+    : DEFAULT_PORTS[slot]
+const servers = PORT_SLOTS.filter(({ flavor }) => args.flavors.includes(flavor))
+
+// The stamped AGENTS.md records the ports, as the standard asks.
+const portsSection = (() => {
+  if (!portBlock)
+    return 'No port block: this repo was stamped before the jig had a port registry. Record its local ports here.'
+  const last = portBlock.base + portBlock.size - 1
+  return [
+    `Block \`${portBlock.base}\`–\`${last}\`, from the jig's port registry (\`ports.json\` in the jig). Dev servers listen on every interface, so they are reachable over the Tailnet at the machine's MagicDNS name.`,
+    ...(servers.length > 0
+      ? [
+          '',
+          ...servers.map(
+            ({ slot, server }) => `- \`${portOf(slot)}\` ${slot} (${server})`,
+          ),
+        ]
+      : []),
+    '',
+    'The rest of the block is for any other local service this project runs; list each one here.',
+  ].join('\n')
+})()
+
 // --- compose ---------------------------------------------------------------
 
 const skipNames = new Set(['FLAVOR.md', 'LAYER.md'])
@@ -198,6 +267,10 @@ const substitutions = [
   ['{{PM}}', pm],
   ['{{LOCKFILE}}', pm === 'bun' ? 'bun.lock' : 'pnpm-lock.yaml'],
   ['{{PM_RUN}}', pm === 'bun' ? 'bun run' : 'pnpm'],
+  ['{{PORT_WWW}}', String(portOf('www'))],
+  ['{{PORT_WEB}}', String(portOf('web'))],
+  ['{{PORT_API}}', String(portOf('api'))],
+  ['{{PORTS}}', portsSection],
 ]
 const substitute = (text) =>
   substitutions.reduce(
@@ -354,11 +427,19 @@ const jigVersion = {
     ...(toolchain === 'swift'
       ? [`  "bundleId": ${JSON.stringify(bundleId)},`]
       : []),
+    ...(portBlock ? [`  "portBase": ${portBlock.base},`] : []),
     list('flavors', args.flavors, false),
     list('layers', args.layers, true),
     '}',
   ]
   writeFileSync(join(target, '.jig.json'), `${record.join('\n')}\n`)
+}
+
+// 6c. The jig's side of the allocation: the registry gains the block. The
+// stamp exists by now, so a block is never recorded for a stamp that failed.
+if (portBlock?.isNew) {
+  portBlock.registry.projects[args.name] = { base: portBlock.base }
+  writeFileSync(registryPath, formatRegistry(portBlock.registry))
 }
 
 // --- git + verify ----------------------------------------------------------
@@ -387,6 +468,17 @@ if (args.verify) {
 console.log(`\nstamped ${args.name} at ${target}`)
 console.log(`  flavors: ${args.flavors.join(', ') || '(none)'}`)
 console.log(`  layers:  ${args.layers.join(', ') || '(none)'}`)
+if (portBlock) {
+  const named = servers.map(({ slot }) => `${slot} ${portOf(slot)}`)
+  console.log(
+    `  ports:   ${portBlock.base}–${portBlock.base + portBlock.size - 1}${named.length > 0 ? ` (${named.join(', ')})` : ''}`,
+  )
+  console.log(
+    portBlock.isNew
+      ? `\nthe port block was added to ${registryPath}: commit it in the jig`
+      : `\nthe port block was already ${args.name}'s in ${registryPath}`,
+  )
+}
 console.log(`\nnext steps:`)
 if (toolchain === 'swift')
   console.log(`  0. brew bundle   # XcodeGen; swift-format ships with Xcode and the Command Line Tools; verify needs Xcode`)

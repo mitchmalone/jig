@@ -50,6 +50,8 @@ function stamp(extra = [], name = 'my-thing') {
     '--dir',
     dir,
     '--no-git',
+    '--registry',
+    join(scratch, 'ports.json'),
     ...extra,
   ])
   assert.equal(result.status, 0, result.stderr)
@@ -274,7 +276,8 @@ describe('re-stamp', () => {
   })
 
   it('replaces jig-owned files whole with --apply', () => {
-    const fresh = snapshot(stamp(PNPM))
+    // An aged repo predates the port registry, so its record gets no block.
+    const fresh = snapshot(stamp([...PNPM, '--no-ports']))
     const dir = stamp(PNPM)
     age(dir)
     write(dir, '.claude/skills/session-start/SKILL.md', 'stale\n')
@@ -370,6 +373,34 @@ describe('re-stamp', () => {
     const record = JSON.parse(read(dir, '.jig.json'))
     assert.match(record.jig.commit, /^[0-9a-f]{40}$/)
     assert.deepEqual(record.flavors, ['www-next', 'api-hono', 'web-vite'])
+  })
+
+  // Ports are the project's: the reference is stamped with the recorded
+  // block, and nothing a re-stamp does reaches the jig's registry.
+  it("keeps the project's port block and leaves the registry alone", () => {
+    const registry = join(jigRoot, 'ports.json')
+    const snapshotRegistry = () =>
+      existsSync(registry) ? read(jigRoot, 'ports.json') : null
+    const before = snapshotRegistry()
+    const dir = stamp([
+      ...PNPM,
+      '--registry',
+      join(scratch, `ports-${counter++}.json`),
+      '--port-base',
+      '13500',
+    ])
+    applyOk(dir)
+    assert.equal(JSON.parse(read(dir, '.jig.json')).portBase, 13500)
+    assert.match(restampOk(dir), /nothing to do/)
+    assert.equal(snapshotRegistry(), before)
+  })
+
+  it('gives a repo stamped before the registry no block', () => {
+    const dir = stamp(PNPM)
+    edit(dir, '.jig.json', (text) => text.replace(/^ {2}"portBase".*\n/m, ''))
+    applyOk(dir)
+    assert.equal(JSON.parse(read(dir, '.jig.json')).portBase, undefined)
+    assert.match(restampOk(dir), /nothing to do/)
   })
 
   it('needs the flavors named when the repo has no record', () => {

@@ -22,6 +22,16 @@ const jigRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const scratch = mkdtempSync(join(tmpdir(), 'jig-test-'))
 after(() => rmSync(scratch, { recursive: true, force: true }))
 
+// Every stamp here allocates from a scratch registry. The jig's own
+// ports.json is a record of real projects; a test that wrote it would hand a
+// real block to `my-thing`.
+const realRegistry = join(jigRoot, 'ports.json')
+const readRealRegistry = () =>
+  existsSync(realRegistry) ? readFileSync(realRegistry, 'utf8') : null
+const realRegistryBefore = readRealRegistry()
+after(() => assert.equal(readRealRegistry(), realRegistryBefore))
+const testRegistry = join(scratch, 'ports.json')
+
 const isMac = process.platform === 'darwin'
 const PNPM = ['--flavors', 'www-next,api-hono,web-vite', '--layers', 'ci,public']
 const BUN = ['--flavors', 'tui-bun', '--layers', 'ci,public']
@@ -39,11 +49,18 @@ function stamp(name, extra = [], { root = jigRoot } = {}) {
       '--dir',
       dir,
       '--no-git',
+      '--registry',
+      testRegistry,
       ...extra,
     ],
     { encoding: 'utf8' },
   )
-  return { dir, status: result.status, stderr: result.stderr }
+  return {
+    dir,
+    status: result.status,
+    stderr: result.stderr,
+    stdout: result.stdout,
+  }
 }
 
 function stampOk(name, extra, options) {
@@ -478,6 +495,173 @@ describe('session system', () => {
   )
 })
 
+describe('port registry', () => {
+  // A fresh registry per test: the allocation is the behaviour under test.
+  function registry(projects = {}, range = { first: 13000, last: 14999 }) {
+    const path = join(scratch, `ports-${counter++}.json`)
+    writeFileSync(
+      path,
+      `${JSON.stringify({ range, blockSize: 10, projects }, null, 2)}\n`,
+    )
+    return path
+  }
+  const projects = (path) => JSON.parse(readFileSync(path, 'utf8')).projects
+  const portBase = (dir) => JSON.parse(read(dir, '.jig.json')).portBase
+
+  it('gives the first stamp the first block and records it in the jig', () => {
+    const ports = registry()
+    const result = stamp('my-thing', [...PNPM, '--registry', ports])
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(projects(ports)['my-thing'], { base: 13000 })
+    assert.equal(portBase(result.dir), 13000)
+    assert.match(result.stdout, /13000–13009/)
+    assert.ok(result.stdout.includes(`${ports}: commit it in the jig`))
+  })
+
+  it('takes the next free block, stepping over legacy ports', () => {
+    const ports = registry({
+      first: { base: 13000 },
+      legacy: { ports: [13015], note: 'picked by hand' },
+    })
+    const dir = stampOk('my-thing', ['--registry', ports])
+    assert.equal(portBase(dir), 13020)
+    assert.deepEqual(Object.keys(projects(ports)), [
+      'first',
+      'legacy',
+      'my-thing',
+    ])
+  })
+
+  it('writes the block into each dev server, bound beyond loopback', () => {
+    const ports = registry({ first: { base: 13000 } })
+    const dir = stampOk('my-thing', [...PNPM, '--registry', ports])
+    const www = JSON.parse(read(dir, 'apps/www/package.json'))
+    assert.equal(www.scripts.dev, 'next dev -H 0.0.0.0 -p 13010')
+    assert.match(read(dir, 'apps/www/next.config.ts'), /'\*\*\.ts\.net'/)
+    const vite = read(dir, 'apps/web/vite.config.ts')
+    assert.match(vite, /host: true,/)
+    assert.match(vite, /port: 13011,/)
+    assert.match(vite, /strictPort: true,/)
+    assert.match(vite, /allowedHosts: \['\.ts\.net'\]/)
+    assert.match(vite, /'\/api': 'http:\/\/localhost:13012'/)
+    assert.match(read(dir, 'apps/api/src/env.ts'), /default\(13012\)/)
+    assert.match(read(dir, 'apps/api/src/dev.ts'), /hostname: '0\.0\.0\.0'/)
+  })
+
+  it('lists the ports in the stamped AGENTS.md, for the servers it has', () => {
+    const ports = registry()
+    const full = read(
+      stampOk('my-thing', [...PNPM, '--registry', ports]),
+      'AGENTS.md',
+    )
+    assert.match(full, /^## Local ports$/m)
+    assert.match(full, /`13000`–`13009`/)
+    assert.match(full, /^- `13000` www/m)
+    assert.match(full, /^- `13001` web/m)
+    assert.match(full, /^- `13002` api/m)
+    const web = read(
+      stampOk('web-only', ['--flavors', 'web-vite', '--registry', ports]),
+      'AGENTS.md',
+    )
+    assert.match(web, /^- `13011` web/m)
+    assert.doesNotMatch(web, /` www|` api/)
+  })
+
+  it('gives a name already in the registry its own block again', () => {
+    const ports = registry({ 'my-thing': { base: 13500 } })
+    const before = readFileSync(ports, 'utf8')
+    const dir = stampOk('my-thing', ['--registry', ports])
+    assert.equal(portBase(dir), 13500)
+    assert.equal(readFileSync(ports, 'utf8'), before)
+  })
+
+  it('refuses to stamp over a legacy entry of the same name', () => {
+    const ports = registry({ wriker: { ports: [4612], note: 'by hand' } })
+    const result = stamp('wriker', ['--registry', ports])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /wriker/)
+    assert.equal(existsSync(result.dir), false)
+  })
+
+  it('takes --port-base and records it', () => {
+    const ports = registry()
+    const dir = stampOk('my-thing', [
+      '--registry',
+      ports,
+      '--port-base',
+      '13700',
+    ])
+    assert.equal(portBase(dir), 13700)
+    assert.deepEqual(projects(ports)['my-thing'], { base: 13700 })
+  })
+
+  it('refuses a --port-base that overlaps another project, before writing', () => {
+    const ports = registry({
+      other: { base: 13000 },
+      legacy: { ports: [4612], note: 'picked by hand' },
+    })
+    const before = readFileSync(ports, 'utf8')
+    for (const base of ['13005', '4610']) {
+      const result = stamp('my-thing', [
+        '--registry',
+        ports,
+        '--port-base',
+        base,
+      ])
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /overlaps (other|legacy)/)
+      assert.equal(existsSync(result.dir), false)
+    }
+    assert.equal(readFileSync(ports, 'utf8'), before)
+  })
+
+  it('refuses a --port-base that is not a usable port', () => {
+    for (const base of ['80', '65530', 'abc']) {
+      const result = stamp('my-thing', ['--port-base', base])
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /--port-base/)
+    }
+  })
+
+  it('fails before writing when the range is full', () => {
+    const ports = registry(
+      { a: { base: 13000 }, b: { base: 13010 } },
+      { first: 13000, last: 13019 },
+    )
+    const result = stamp('my-thing', ['--registry', ports])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /no free port block/)
+    assert.equal(existsSync(result.dir), false)
+  })
+
+  it('stamps without a block when asked, and leaves the registry alone', () => {
+    const ports = registry()
+    const before = readFileSync(ports, 'utf8')
+    const dir = stampOk('my-thing', [
+      ...PNPM,
+      '--registry',
+      ports,
+      '--no-ports',
+    ])
+    assert.equal(portBase(dir), undefined)
+    assert.equal(readFileSync(ports, 'utf8'), before)
+  })
+
+  it('seeds the jig registry with the ports projects picked by hand', () => {
+    const seeded = JSON.parse(realRegistryBefore)
+    assert.equal(seeded.blockSize, 10)
+    assert.deepEqual(seeded.range, { first: 13000, last: 14999 })
+    for (const name of [
+      'wriker',
+      'emberstash',
+      'trivia-bard',
+      'backcountry-games',
+    ])
+      assert.ok(seeded.projects[name]?.ports.length > 0, name)
+    assert.ok(seeded.projects.wriker.ports.includes(4612))
+  })
+})
+
 describe('parseXcodeProbe', () => {
   it('accepts a working xcodebuild', () => {
     assert.deepEqual(parseXcodeProbe({ status: 0, stderr: '' }), {
@@ -546,6 +730,8 @@ describe('git environment', () => {
         'hooked',
         '--dir',
         dir,
+        '--registry',
+        testRegistry,
         ...PNPM,
       ],
       {

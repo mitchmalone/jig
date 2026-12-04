@@ -128,6 +128,17 @@ process.on('exit', cleanUp)
 // Returns the generator's complaint, or null when the stamp was made.
 function stampInto(dir, withFlavors, withLayers) {
   const optional = (flag, value) => (value ? [flag, value] : [])
+  // Ports are the project's. The reference takes the recorded block (or none,
+  // for a repo stamped before the registry) and records it in a throwaway
+  // registry: a re-stamp never allocates, and never writes the jig's.
+  const throwaway = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'jig-ports-'))
+    process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
+    return join(dir, 'ports.json')
+  }
+  const ports = Number.isInteger(record?.portBase)
+    ? ['--port-base', String(record.portBase), '--registry', throwaway()]
+    : ['--no-ports']
   const stamped = spawnSync(
     process.execPath,
     [
@@ -145,6 +156,7 @@ function stampInto(dir, withFlavors, withLayers) {
       ...optional('--bundle-id', bundleId),
       ...optional('--board-scope', sessionConfig?.board?.scope),
       ...optional('--backlog', sessionConfig?.backlog?.dataSource),
+      ...ports,
     ],
     { encoding: 'utf8', env: withoutRepoGitEnv() },
   )

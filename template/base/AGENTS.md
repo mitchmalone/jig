@@ -52,7 +52,9 @@ placeholders remain. -->
 - `{{PM_RUN}} verify` — the gate. The pre-push hook and CI run exactly this.
 - Everything else is a script in the root `package.json`.
 
-<!-- Record project-unique local ports here (the standard requires them). -->
+## Local ports
+
+{{PORTS}}
 
 ## Definition of done
 

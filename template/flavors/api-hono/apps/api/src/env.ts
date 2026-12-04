@@ -5,7 +5,7 @@ const envSchema = z.object({
   NODE_ENV: z
     .enum(['development', 'test', 'production'])
     .default('development'),
-  PORT: z.coerce.number().default(8787),
+  PORT: z.coerce.number().default({{PORT_API}}),
 })
 
 export const env = envSchema.parse(process.env)

@@ -6,7 +6,7 @@
     "node": "26.x"
   },
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -H 0.0.0.0 -p {{PORT_WWW}}",
     "build": "next build",
     "typecheck": "tsc --noEmit"
   },

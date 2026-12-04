@@ -162,6 +162,9 @@ for (const name of selected) {
       `smoke-${name}`,
       '--dir',
       dir,
+      // A smoke stamp is not a project: its block stays out of the jig's.
+      '--registry',
+      join(scratch, 'ports.json'),
       '--verify',
       ...args,
     ]) &&

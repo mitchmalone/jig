@@ -2,6 +2,23 @@
 
 Append-only, newest first. Decision, context, reasoning. Decided once — don't relitigate.
 
+## 2026-12-05 — Ports come from a registry in the jig: one block of ten per project, 13000–14999; dev servers listen beyond loopback
+
+`ports.json` at the jig root is the port registry. Every stamp takes the next free block of ten from the range 13000–14999 (`+0` www, `+1` web, `+2` api; the other seven are the project's for anything else it runs locally), writes the ports into the dev servers it stamps, lists them in the stamped `AGENTS.md`, records `portBase` in `.jig.json`, and adds `{ "base": n }` under the project's name in `ports.json`. That last write is the jig's side: the generator prints the path and the person stamping commits it in the jig. `--port-base <n>` picks the block instead and is refused if it overlaps another project; a name already in the registry gets its own block back; a stamp that fails before its files exist records nothing. Ports picked by hand before the registry are seeded as `{ "ports": [...] }` entries (Wriker, Emberstash, Trivia Bard, Backcountry Games, Fikja, Scuttler, from their repos where they are on this machine), never reallocated, and a stamp under one of those names is refused. A re-stamp never allocates and never writes the registry: its reference stamp takes the recorded `portBase`, or no block at all (`--no-ports`) for a repo stamped before the registry, so the ports stay the project's. Tests and smoke stamps allocate from a scratch registry (`--registry`), and a test fails if the jig's file changes during a run. Dev servers listen on every interface: Vite `host: true` with `strictPort` and `allowedHosts: ['.ts.net']`, Next `-H 0.0.0.0` with `allowedDevOrigins: ['**.ts.net']`, Hono `hostname: '0.0.0.0'` (it already did).
+
+Context: the standard asked for project-unique ports and gave no way to get one. Each project picked its own (Wriker 4610–4613 and 4630–4633, Emberstash 5373, Trivia Bard 3300, Backcountry 6006 and 8081 up, Fikja 3240, Scuttler 1420), the stamp shipped the frameworks' defaults (3000, 5173, 8787), and nothing stopped two projects choosing the same one. Agents and a phone on the Tailnet need to reach a dev server on the Mac that runs it.
+
+Reasoning:
+
+- **A file in the jig, not a per-project hash.** A port derived from the name collides silently; a registry makes a collision a refusal at stamp time. The jig is the one place every stamp passes through, and a committed file is reviewable and needs no service.
+- **Blocks of ten** fit the three stamped servers with room for a database proxy, Storybook, an end-to-end copy of the stack or an inspector, and keep the arithmetic readable (`13040` is block five). Wriker already uses seven ports.
+- **13000–14999** sits above the dev defaults projects pick by hand (1420, 3000–3300, 4000–4630, 5173, 6006, 8080–8787, 9229) and below every OS's ephemeral range (Linux from 32768, macOS from 49152), so an outgoing connection never takes a project's port. 200 blocks; widening is one edit to `range`.
+- **Every stamp gets a block, servers or not.** A Swift app or a CLI grows an API later; the block is there when it does, and a block is cheap.
+- **`portBase` in `.jig.json`** is how a re-stamp knows the block without parsing the project's configs, and keeps the record identical across re-stamps.
+- **`.ts.net` only.** Vite refuses unknown Host headers and Next blocks dev-only requests from unknown origins, to stop DNS rebinding; Tailscale controls what `ts.net` names resolve to, so admitting them is safe where `allowedHosts: true` would not be. IP addresses already pass Vite's check.
+
+Costs accepted: the registry write is a second commit in another repo, and a stamp whose registry line is never committed can be handed out again (two people stamping on two machines at once can collide the same way; there is one owner today). Projects stamped before today keep the defaults until they move by hand. Deferred: Tauri's dev server port (its scaffold fixes 1420; trigger: the next Tauri stamp) and a re-stamp check that a project's recorded block is still its own in the registry (trigger: a fork or a second owner shares the registry).
+
 ## 2026-12-05 — A re-stamp that changes the composition adds the new parts' files and names what the dropped parts left
 
 Decision: when `--flavors` or `--layers` differ from `.jig.json`, `scripts/restamp.mjs` also stamps the recorded composition from the same jig and compares the two file sets. A file only the new one has is created where the repo has nothing at that path, whatever its owner, but never into an app or package directory the repo already has. A file only the recorded one has is removed when jig-owned, under the usual refusals; anything else it left, and its `package.json` scripts and dependencies, is listed and never deleted. A recorded composition that can't be stamped stops the re-stamp; the fix is to edit `.jig.json` by hand. `--apply` refuses, `--force` or not, a write through a symlinked directory that leads outside the repo, and without `--force` one through a symlinked directory inside it.
@@ -39,6 +56,7 @@ The `public` layer ships `.github/workflows/gitleaks.yml` beside its lefthook fr
 ||||||| parent of 1563767 (feat(template): move to node 26 via a jig-owned .node-version)
 ||||||| parent of abf041f (feat(session): set --file replaces or appends an item body)
 ||||||| parent of cd76e2f (fix(restamp): add and drop files when the composition changes)
+||||||| parent of 03d38ba (feat(ports): allocate a port block per project at stamp)
 
 ## 2026-11-27 — Reconciliation is a re-stamp: `scripts/restamp.mjs`, file ownership in one list, the stamp recorded in `.jig.json`
 
