@@ -220,6 +220,8 @@ describe('ownership', () => {
       '.jig.json',
       'docs/STANDARDS.md',
       'scripts/session.mjs',
+      'scripts/env-check.mjs',
+      'docs/SECRETS.md',
       '.claude/skills/session-start/SKILL.md',
       '.claude/skills/session-end/SKILL.md',
       '.node-version',

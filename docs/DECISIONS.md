@@ -2,6 +2,10 @@
 
 Append-only, newest first. Decision, context, reasoning. Decided once — don't relitigate.
 
+## 2026-12-05 — `scripts/env-check.mjs` and `docs/SECRETS.md` are jig-owned
+
+Both join the owned list in `scripts/restamp-rules.mjs`, so a re-stamp writes them whole and brings them to a project that lacks them. The `env:check` script and its place first in `verify` live in the root `package.json`, which stays shared: the re-stamp reports them missing and a person or an agent merges them. Context: the two files landed on a branch begun before the re-stamp, whose test fails on a template file nobody owns. Reasoning: both are the jig's by the standard's own words. The env check is tested in the jig and copied unchanged like `scripts/session.mjs`. The runbook is the steps behind the standard, like `docs/SWIFT.md`, and holds nothing of the project's: syncs and domains are recorded in the project's `AGENTS.md`. A project that needs to differ records it in `DEVIATIONS.md` rather than editing either file.
+
 ## 2026-12-05 — A re-stamp is followed by a secrets and domains checklist, in the jig's README
 
 Reconciling a project is `scripts/restamp.mjs --apply` (2026-11-27), then the checklist under "After `--apply`" in the jig's README, then `verify` and a commit, as one change. The checklist holds what a re-stamp cannot do because it lives outside the repo: the secrets rules (env-check passes, one folder per consumer, every synced folder has a recorded sync, no destination secret without an Infisical source, destination keys compared with their folders every time, since deletion protection leaves removed keys behind, prod values not copied from dev), the two domain questions (do the listed domains match the layout, does anything point at an `api.` host), and reading the jig's decisions newer than the date in the replaced `docs/STANDARDS.md` header. Each gap is fixed or recorded in `DEVIATIONS.md` with a reconvergence trigger.
