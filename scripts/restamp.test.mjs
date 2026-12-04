@@ -222,6 +222,7 @@ describe('ownership', () => {
       'scripts/session.mjs',
       '.claude/skills/session-start/SKILL.md',
       '.claude/skills/session-end/SKILL.md',
+      '.node-version',
     ])
       assert.equal(classify(path), 'owned', path)
     for (const path of [
