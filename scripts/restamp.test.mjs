@@ -487,16 +487,44 @@ describe('re-stamp', () => {
     assert.deepEqual(JSON.parse(read(dir, '.jig.json')).flavors, ['web-vite'])
   })
 
-  it('carries on when the recorded composition no longer stamps', () => {
+  it('names what an unstampable recorded composition left', () => {
     const dir = stamp(['--flavors', 'web-vite', '--layers', 'ci'])
-    // A combination today's generator refuses.
+    // A combination today's generator refuses, and the jig-owned files the
+    // refused part shipped (a real Swift stamp needs a Mac).
     edit(dir, '.jig.json', (text) =>
       text.replace('"web-vite"]', '"web-vite", "desktop-swift"]'),
     )
+    write(dir, 'scripts/xcode.mjs', '// xcode\n')
+    write(dir, 'docs/SWIFT.md', '# Swift\n')
     const result = restamp(dir, ['--flavors', 'web-vite'])
     assert.equal(result.status, 0, result.out)
     assert.match(result.stderr, /could not stamp the recorded composition/)
-    assert.match(result.stdout, /dry run/)
+    assert.match(
+      result.stdout,
+      /recorded composition could not be stamped \(see the warning\)/,
+    )
+    assert.doesNotMatch(result.stdout, /no longer stamps/)
+    for (const path of ['scripts/xcode\\.mjs', 'docs/SWIFT\\.md'])
+      assert.match(
+        result.stdout,
+        new RegExp(
+          `left +${path} \\(owned; the recorded composition could not be stamped\\)`,
+        ),
+      )
+    assert.match(result.stdout, /overwrites the old record in \.jig\.json/)
+    assert.match(result.stdout, /dry run.*--apply --force/)
+
+    // --apply would overwrite the only record of what was dropped. applyOk
+    // commits first, so the refusal is not about uncommitted changes.
+    const before = read(dir, '.jig.json')
+    assert.throws(() => applyOk(dir, ['--flavors', 'web-vite']), /--force/)
+    assert.equal(read(dir, '.jig.json'), before)
+
+    applyOk(dir, ['--flavors', 'web-vite', '--force'])
+    assert.deepEqual(JSON.parse(read(dir, '.jig.json')).flavors, ['web-vite'])
+    // Left, never deleted: once the record is gone nothing names them.
+    assert.equal(read(dir, 'scripts/xcode.mjs'), '// xcode\n')
+    assert.equal(read(dir, 'docs/SWIFT.md'), '# Swift\n')
   })
 
   it('names package.json entries a dropped part brought', () => {
@@ -803,6 +831,23 @@ describe('apply safety', () => {
     assert.match(result.stderr, /outside/)
     assert.match(result.stderr, /session-start\/SKILL\.md/)
     assert.equal(read(away, '.claude/skills/session-start/SKILL.md'), 'mine\n')
+  })
+
+  it('knows a symlink inside the repo when the path is cased differently', {
+    skip: !isMac,
+  }, () => {
+    const dir = stamp(PNPM)
+    // A case-insensitive volume answers to either case; the link names the
+    // repo in its real case, the command line in another.
+    const cased = join(dirname(dir), relative(dirname(dir), dir).toUpperCase())
+    if (!existsSync(cased)) return
+    cpSync(join(dir, '.claude'), join(dir, 'real-claude'), { recursive: true })
+    rmSync(join(dir, '.claude'), { recursive: true })
+    symlinkSync(join(dir, 'real-claude'), join(dir, '.claude'))
+    write(dir, 'real-claude/skills/session-start/SKILL.md', 'mine\n')
+    const result = restamp(cased, ['--apply', '--force'])
+    assert.equal(result.status, 0, result.out)
+    assert.notEqual(read(dir, 'real-claude/skills/session-start/SKILL.md'), 'mine\n')
   })
 
   it('refuses --apply outside a git work tree unless forced', () => {

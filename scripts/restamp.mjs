@@ -38,7 +38,12 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withoutRepoGitEnv } from './git-env.mjs'
-import { MIGRATIONS, classify, ownedDirectories } from './restamp-rules.mjs'
+import {
+  MIGRATIONS,
+  OWNED,
+  classify,
+  ownedDirectories,
+} from './restamp-rules.mjs'
 
 const generator = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -185,14 +190,16 @@ let previous =
   added.length > 0 || dropped.length > 0
     ? join(scratch, 'recorded', name)
     : null
-// A recorded composition today's generator refuses (a combination it no
-// longer allows) cannot be compared with: say so, and re-stamp without it.
+// A recorded composition that could not be stamped (a combination today's
+// generator refuses, a Swift stamp off a Mac) cannot be compared with: say
+// so, and re-stamp without it. What the dropped parts left is then known
+// only roughly, and the record that names them is the one --apply rewrites.
 let unstampable = null
 if (previous) {
   unstampable = stampInto(previous, recordedFlavors, recordedLayers)
   if (unstampable) {
     console.error(
-      `warning: could not stamp the recorded composition, so what the added parts bring and the dropped parts leave is not listed:\n${unstampable}`,
+      `warning: could not stamp the recorded composition, so what the added parts bring is not listed, and of what the dropped parts leave only the jig-owned files are, never removed:\n${unstampable}`,
     )
     previous = null
   }
@@ -221,7 +228,7 @@ const isLink = (path) => lstat(path)?.isSymbolicLink() ?? false
 // Where a write lands: the real directory it is made in, or, for a create,
 // the nearest one that exists. A symlinked directory on the way can lead out
 // of the repo, and git does not look past one, so nothing else catches it.
-const realTarget = realpathSync(target)
+const realTarget = realpathSync.native(target)
 function escapes(path) {
   let dir = dirname(join(target, path))
   while (dir !== target) {
@@ -234,7 +241,7 @@ function escapes(path) {
   }
   let real
   try {
-    real = realpathSync(dir)
+    real = realpathSync.native(dir)
   } catch {
     return true // a dangling symlink: it leads nowhere we can check
   }
@@ -464,6 +471,18 @@ for (const path of gone) {
     leftovers.push({ path: named, why })
 }
 
+// Without the recorded stamp, a dropped part's jig-owned files are told from
+// the repo itself: one the new stamp lacks is named, never removed, since
+// nothing says which part shipped it. Once --apply rewrites .jig.json,
+// nothing will name it again.
+if (unstampable)
+  for (const path of OWNED.filter((pattern) => !pattern.endsWith('/')))
+    if (here(path) && !existsSync(join(reference, path)))
+      leftovers.push({
+        path,
+        why: ' (owned; the recorded composition could not be stamped)',
+      })
+
 // A file both compositions stamp can still carry a dropped part's entries:
 // the package.json scripts and dependencies only the recorded stamp has,
 // which this repo still has (a script calling a file that just went).
@@ -535,7 +554,8 @@ for (const part of vanished)
   )
 if (unstampable)
   out.push(
-    '  compared:     not with the recorded composition, which this jig no longer stamps (see the warning)',
+    '  compared:     not with it: the recorded composition could not be stamped (see the warning)',
+    `                --apply overwrites the old record in .jig.json, the one place the dropped parts are named${args.force ? '' : ', so it needs --force'}`,
   )
 
 // What --apply refuses whatever the flags: a write that lands outside the repo.
@@ -617,6 +637,13 @@ if (args.apply) {
     )
 }
 
+// The record of a composition that could not be stamped is all that names
+// what its dropped parts left; --apply would overwrite it with the new one.
+if (args.apply && unstampable && !args.force)
+  fail(
+    `the recorded composition (flavors ${recordedAll.flavors.join(', ') || '(none)'} · layers ${recordedAll.layers.join(', ') || '(none)'}) could not be stamped, so what the dropped parts left is not fully known, and --apply would overwrite the old record in .jig.json that names them. Run without --apply and remove what is listed as left, or pass --force`,
+  )
+
 // What --apply would lose without git to get it back: a change not
 // committed (staged, unstaged, untracked, deleted), a gitignored file, or a
 // symlink the project chose (writing through it would change its target).
@@ -669,7 +696,7 @@ else if (args.apply && writes.length > 0)
     `applied ${writes.length} change${writes.length === 1 ? '' : 's'}. Merge the shared files, run the project's verify, and commit`,
   )
 else if (writes.length > 0)
-  out.push(`dry run: nothing written. Re-run with --apply to make the ${writes.length} change${writes.length === 1 ? '' : 's'} listed to be written`)
+  out.push(`dry run: nothing written. Re-run with --apply${unstampable ? ' --force' : ''} to make the ${writes.length} change${writes.length === 1 ? '' : 's'} listed to be written`)
 else
   out.push(
     `${args.apply ? 'nothing written' : 'dry run'}: the jig-owned files are current; what is listed above is for you to merge or remove`,
