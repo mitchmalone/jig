@@ -282,7 +282,9 @@ describe('re-stamp', () => {
     write(dir, '.claude/skills/session-start/SKILL.md', 'stale\n')
     write(dir, '.claude/skills/session-start/extra.md', 'left by an old jig\n')
     rmSync(join(dir, 'local/README.md'))
-    applyOk(dir, [...PNPM])
+    const report = applyOk(dir, [...PNPM])
+    // What --apply leaves is the checklist, so its last word names it.
+    assert.match(report, /applied .*checklist.*README/)
     const now = snapshot(dir)
     for (const path of Object.keys(fresh).filter(
       (path) => classify(path) === 'owned',
@@ -318,6 +320,7 @@ describe('re-stamp', () => {
       pkg.scripts.verify = 'pnpm test'
       pkg.scripts.mine = 'echo mine'
       delete pkg.devDependencies.lefthook
+      delete pkg.scripts['env:check']
       pkg.devDependencies.prettier = '^2.0.0'
       pkg.devDependencies.zod = '^4.0.0'
       return `${JSON.stringify(pkg, null, 2)}\n`
@@ -331,6 +334,7 @@ describe('re-stamp', () => {
 
     assert.match(report, /scripts\.verify/)
     assert.match(report, /devDependencies\.lefthook: missing/)
+    assert.match(report, /scripts\.env:check: missing/)
     assert.match(report, /devDependencies\.prettier.*\^2\.0\.0/)
     // What the project added is its own business.
     assert.doesNotMatch(report, /scripts\.mine|zod/)

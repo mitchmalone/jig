@@ -605,7 +605,7 @@ out.push('')
 if (clean) out.push('nothing to do: this repo matches the jig')
 else if (args.apply && writes.length > 0)
   out.push(
-    `applied ${writes.length} change${writes.length === 1 ? '' : 's'}. Merge the shared files, run the project's verify, and commit`,
+    `applied ${writes.length} change${writes.length === 1 ? '' : 's'}. Merge the shared files, walk the checklist under "After --apply" in the jig's README, run the project's verify, and commit`,
   )
 else if (writes.length > 0)
   out.push(`dry run: nothing written. Re-run with --apply to make the ${writes.length} change${writes.length === 1 ? '' : 's'} listed`)
