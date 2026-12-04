@@ -2,6 +2,10 @@
 
 Append-only, newest first. Decision, context, reasoning. Decided once — don't relitigate.
 
+## 2026-12-05 — Standing agent rules live in the project's Operating notes; deferrals are Triage items naming their trigger
+
+A project's `AGENTS.md` carries an `## Operating notes` section, stamped empty with a comment saying what belongs there: standing rules for any agent working in the repo, such as what not to do in production and what must stay in step. A workaround is a learning and goes to the Board, not here. A decision deferred with a trigger is raised in the backlog as a `Triage` item whose body names the trigger; `docs/DECISIONS.md` still says why it was deferred, and the item tracks the work. The standard (layering tier 2, Defer with a trigger, The Backlog) and both session commands say so. The vendored `docs/STANDARDS.md` header already names the jig commit, and `.jig.json` records it, since the 2026-11-27 re-stamp decision; nothing changes there. Context: decided in practice during Wriker's reconciliation; Mitch approved writing it into the standard. Reasoning: `AGENTS.md` is the one project file every session reads in full, so a rule kept there cannot be missed, while the Board's learning index shows only headlines; a deferral that is only prose in a decision is never looked at again, while a `Triage` item comes up at every `/session-start`. Existing projects get the section by adding it by hand: `AGENTS.md` is project-owned and a re-stamp never touches it.
+
 ## 2026-12-05 — A re-stamp that changes the composition adds the new parts' files and names what the dropped parts left
 
 Decision: when `--flavors` or `--layers` differ from `.jig.json`, `scripts/restamp.mjs` also stamps the recorded composition from the same jig and compares the two file sets. A file only the new one has is created where the repo has nothing at that path, whatever its owner, but never into an app or package directory the repo already has. A file only the recorded one has is removed when jig-owned, under the usual refusals; anything else it left, and its `package.json` scripts and dependencies, is listed and never deleted. A recorded composition that can't be stamped stops the re-stamp; the fix is to edit `.jig.json` by hand. `--apply` refuses, `--force` or not, a write through a symlinked directory that leads outside the repo, and without `--force` one through a symlinked directory inside it.
@@ -39,6 +43,7 @@ The `public` layer ships `.github/workflows/gitleaks.yml` beside its lefthook fr
 ||||||| parent of 1563767 (feat(template): move to node 26 via a jig-owned .node-version)
 ||||||| parent of abf041f (feat(session): set --file replaces or appends an item body)
 ||||||| parent of cd76e2f (fix(restamp): add and drop files when the composition changes)
+||||||| parent of 9e93afb (docs(session): deferred work goes to triage; read operating notes)
 
 ## 2026-11-27 — Reconciliation is a re-stamp: `scripts/restamp.mjs`, file ownership in one list, the stamp recorded in `.jig.json`
 

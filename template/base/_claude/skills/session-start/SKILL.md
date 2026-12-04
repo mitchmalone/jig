@@ -28,7 +28,7 @@ node scripts/session.mjs pull
 
 Read, in this order:
 
-1. `AGENTS.md`: identity, stack, invariants.
+1. `AGENTS.md`: identity, stack, invariants, and the operating notes: standing rules every session follows.
 2. `docs/DECISIONS.md`: what is already decided. Decided once; do not reopen without new evidence.
 3. `local/session/handoff.md`: where the last session stopped, replies to that handoff, and anything posted since.
 4. `local/session/backlog.md`: every open item, grouped by status.
@@ -80,7 +80,7 @@ Write the plan to `local/session/plan.md`: goal, approach, steps, acceptance cri
   The headline is all the next session sees in its index, so make it findable. The body carries the fix.
 
 - **Decisions go in `docs/DECISIONS.md`**, in the commit that makes them.
-- **Work you discover but will not do now** becomes a `Triage` item: `node scripts/session.mjs raise "<title>" --file <detail.md>`. It stays there until the owner of the backlog promotes it or agrees you take it (above).
+- **Work you discover but will not do now** becomes a `Triage` item: `node scripts/session.mjs raise "<title>" --file <detail.md>`. Work deferred until something happens is raised the same way, its body naming the trigger. It stays there until the owner of the backlog promotes it or agrees you take it (above).
 - **Something only a person can do** (a device check, a secret, a decision): `node scripts/session.mjs raise "<title>" --status Blocked --file <why.md>`. Open the body with the blocker kind (`decision`, `external` or `access`), then who has to act and why.
 - **An item's body is its spec.** Add news to its end with `node scripts/session.mjs set <item-id> --file <body.md> --append`. Replace it (`--file` alone) only on the owner of the backlog's word, with `--force`, after reading it (`ntn pages get <item-id>`).
 - `--file` paths must be inside the repo, and env or credential files are refused. Write drafts under `local/`.
