@@ -132,7 +132,9 @@ for (const layer of args.layers)
     fail(`unknown layer "${layer}" (have: ${available('layers').join(', ')})`)
 
 const target = resolve(args.dir ?? args.name)
-if (existsSync(target) && readdirSync(target).length > 0)
+// An empty directory the user made is theirs: a failed stamp empties it.
+const targetExisted = existsSync(target)
+if (targetExisted && readdirSync(target).length > 0)
   fail(`target directory is not empty: ${target}`)
 
 const author =
@@ -284,7 +286,7 @@ const portsSection = (() => {
     return 'No port block: this repo was stamped before the jig had a port registry. Record its local ports here.'
   const last = portBlock.base + portBlock.size - 1
   const listening = [
-    `The dev servers listen on every interface (\`0.0.0.0\`) so other devices on the Tailnet can reach them. That also exposes them to every other network this machine joins, such as public wifi: on an untrusted network, start them with \`HOST=127.0.0.1\` (for example \`HOST=127.0.0.1 ${pm === 'bun' ? 'bun run' : 'pnpm'} dev\`).`,
+    `The dev servers listen on every interface (\`0.0.0.0\`) so other devices on the Tailnet can reach them. That also exposes them to every other network this machine joins, such as public wifi: on an untrusted network, start them with \`DEV_HOST=127.0.0.1\` (for example \`DEV_HOST=127.0.0.1 ${pm === 'bun' ? 'bun run' : 'pnpm'} dev\`).`,
     ...(checksNames.length === 0
       ? []
       : tailnet
@@ -540,7 +542,10 @@ if (portBlock?.isNew) {
   try {
     recordBlock(registryPath, args.name, portBlock.base)
   } catch (error) {
-    rmSync(target, { recursive: true, force: true })
+    if (targetExisted)
+      for (const entry of readdirSync(target))
+        rmSync(join(target, entry), { recursive: true, force: true })
+    else rmSync(target, { recursive: true, force: true })
     fail(`${error.message}. Removed the stamp at ${target}; run it again.`)
   }
 }

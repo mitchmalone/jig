@@ -540,11 +540,12 @@ describe('port registry', () => {
   it('writes the block into each dev server, bound beyond loopback', () => {
     const ports = registry({ first: { base: 13000 } })
     const dir = stampOk('my-thing', [...PNPM, '--registry', ports])
-    // HOST overrides the bind address: HOST=127.0.0.1 on untrusted wifi.
+    // DEV_HOST overrides the bind address: 127.0.0.1 on untrusted wifi. Not
+    // HOST, which tcsh and some CI images set to the machine's hostname.
     const www = JSON.parse(read(dir, 'apps/www/package.json'))
-    assert.equal(www.scripts.dev, 'next dev -H ${HOST:-0.0.0.0} -p 13010')
+    assert.equal(www.scripts.dev, 'next dev -H ${DEV_HOST:-0.0.0.0} -p 13010')
     const web = JSON.parse(read(dir, 'apps/web/package.json'))
-    assert.equal(web.scripts.dev, 'vite --host ${HOST:-0.0.0.0}')
+    assert.equal(web.scripts.dev, 'vite --host ${DEV_HOST:-0.0.0.0}')
     const vite = read(dir, 'apps/web/vite.config.ts')
     assert.doesNotMatch(vite, /host: true/)
     assert.match(vite, /port: 13011,/)
@@ -552,8 +553,12 @@ describe('port registry', () => {
     assert.match(vite, /'\/api': 'http:\/\/localhost:13012'/)
     const env = read(dir, 'apps/api/src/env.ts')
     assert.match(env, /PORT: z\.coerce\.number\(\)\.default\(13012\)/)
-    assert.match(env, /HOST: z\.string\(\)\.default\('0\.0\.0\.0'\)/)
-    assert.match(read(dir, 'apps/api/src/dev.ts'), /hostname: env\.HOST/)
+    assert.match(env, /DEV_HOST: z\.string\(\)\.default\('0\.0\.0\.0'\)/)
+    assert.doesNotMatch(env, /^\s*HOST:/m)
+    const dev = read(dir, 'apps/api/src/dev.ts')
+    assert.match(dev, /hostname: env\.DEV_HOST/)
+    // It logs the address it bound, not always localhost.
+    assert.match(dev, /env\.DEV_HOST === '0\.0\.0\.0'/)
   })
 
   // Next checks the Origin of dev-only requests; every tailnet's Funnel
@@ -614,7 +619,8 @@ describe('port registry', () => {
     // The trade-off of listening on every interface, and the way out.
     assert.match(full, /every interface/)
     assert.match(full, /public wifi/)
-    assert.match(full, /HOST=127\.0\.0\.1/)
+    assert.match(full, /DEV_HOST=127\.0\.0\.1/)
+    assert.doesNotMatch(full, /(?<!DEV_)HOST=/)
     assert.match(full, /MagicDNS name/)
     assert.match(full, /tl\.ts\.net/)
     const web = read(
@@ -632,7 +638,59 @@ describe('port registry', () => {
     )
     assert.match(text, /^## Local ports$/m)
     assert.match(text, /`13000`–`13009`/)
-    assert.doesNotMatch(text, /every interface|HOST=|MagicDNS/)
+    assert.doesNotMatch(text, /every interface|DEV_HOST=|MagicDNS/)
+  })
+
+  // A stamp that ran alongside took this block between the claim and the
+  // write. The preload plays that stamp: on the registry's second read (the
+  // write's re-check) it records `rival` at this stamp's block first.
+  const rivalPreload = `data:text/javascript,${encodeURIComponent(`
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const path = process.env.RACE_REGISTRY
+    const { readFileSync, writeFileSync } = fs
+    let reads = 0
+    fs.readFileSync = (file, ...rest) => {
+      if (file === path && ++reads === 2) {
+        const registry = JSON.parse(readFileSync(path, 'utf8'))
+        registry.projects.rival = { base: 13000 }
+        writeFileSync(path, JSON.stringify(registry))
+      }
+      return readFileSync(file, ...rest)
+    }
+    syncBuiltinESMExports()
+  `)}`
+  function stampLosingRace(dir) {
+    const ports = registry()
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        rivalPreload,
+        join(jigRoot, 'scripts', 'new-project.mjs'),
+        ...['--name', 'my-thing', '--dir', dir, '--no-git'],
+        ...['--registry', ports],
+      ],
+      { encoding: 'utf8', env: { ...stampEnv, RACE_REGISTRY: ports } },
+    )
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /changed while my-thing was stamped/)
+    assert.match(result.stderr, /Removed the stamp/)
+    assert.deepEqual(projects(ports), { rival: { base: 13000 } })
+  }
+
+  it('removes its stamp when it loses the registry race', () => {
+    const dir = join(scratch, `stamp-${counter++}`)
+    stampLosingRace(dir)
+    assert.equal(existsSync(dir), false)
+  })
+
+  it('empties, not removes, a target that existed before it', () => {
+    const dir = join(scratch, `stamp-${counter++}`)
+    mkdirSync(dir)
+    stampLosingRace(dir)
+    assert.equal(existsSync(dir), true)
+    assert.deepEqual(readdirSync(dir), [])
   })
 
   it('gives a name already in the registry its own block again', () => {
