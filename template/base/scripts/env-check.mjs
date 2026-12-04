@@ -13,11 +13,13 @@
 // in angle brackets (`KEY=<from infisical>`); anything else is a value,
 // defaults like `PORT=3000` included. Lines are read the way dotenv reads
 // them (`export KEY=`, `KEY: value`, CRLF or CR endings, a quoted value that
-// spans lines). The report names only file, line and a key that matched at
-// the start of a line, never any part of a value. Zero dependencies.
-// Exit codes: 0 clean, 1 a value was found, 2 the check could not run (a
-// missing or unreadable root, or any other error). An unreadable directory
-// below the root is skipped with a warning.
+// spans lines, an unquoted PEM block). The report names only file, line and
+// a key that matched at the start of a line, never any part of a value: a
+// line that can only be base64 padding is reported by number alone. Zero
+// dependencies. Exit codes: 0 clean, 1 a value was found, 2 the check could
+// not run (a missing or unreadable root, an env file that can't be read, or
+// any other error). An unreadable directory below the root is skipped with a
+// warning.
 import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
@@ -66,19 +68,37 @@ function readValue(raw) {
   return { value: text.replace(/(^|\s+)#.*$/, '').trim() }
 }
 
+// The marker that ends an unquoted PEM block, when the value opens one.
+function pemEnd(value) {
+  const begin = /-----BEGIN ([^-]+)-----/.exec(value)
+  if (!begin || value.includes('-----END ')) return null
+  return `-----END ${begin[1]}`
+}
+
+// Each line that assigns a value, as { line, key }. A line that can only be
+// base64 padding inside an unquoted multi-line value (`abc==` reads as a key)
+// gets key null, so the report never prints its text.
 export function assignedKeys(text) {
   const found = []
-  let open = null // the quote of a multi-line value still open
+  let open = null // what closes a multi-line value still open
   text.split(/\r\n?|\n/).forEach((line, index) => {
     if (open) {
-      if (closingQuote(line, open, 0) !== -1) open = null
+      const closed =
+        open.length === 1
+          ? closingQuote(line, open, 0) !== -1
+          : line.includes(open)
+      if (closed) open = null
       return // a line inside a value is never read as a key
     }
     if (/^\s*#/.test(line)) return
     const match = ASSIGNMENT.exec(line)
     if (!match) return
+    if (/^=+\s*$/.test(match[2])) {
+      found.push({ line: index + 1, key: null })
+      return
+    }
     const read = readValue(match[2])
-    if (read.open) open = read.open
+    open = read.open ?? pemEnd(read.value)
     if (read.open || !isPlaceholder(read.value))
       found.push({ line: index + 1, key: match[1] })
   })
@@ -142,12 +162,14 @@ export function main(argv) {
     try {
       text = readFileSync(join(root, file), 'utf8')
     } catch (error) {
-      // A dangling symlink holds nothing; anything else gets a warning.
-      if (error.code !== 'ENOENT') warnSkip(file, error.code)
-      continue
+      // A dangling symlink holds nothing. Any other env file that can't be
+      // read may hold a value, so the check can't pass.
+      if (error.code === 'ENOENT') continue
+      console.error(`env-check: cannot read ${file}: ${error.code ?? error}`)
+      return 2
     }
     for (const { line, key } of assignedKeys(text))
-      problems.push(`  ${file}:${line} ${key}`)
+      problems.push(`  ${file}:${line} ${key ?? '(part of a value)'}`)
   }
   if (problems.length === 0) {
     console.log('env-check: no .env file holds a value')

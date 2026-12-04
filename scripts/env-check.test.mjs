@@ -234,6 +234,51 @@ describe('the command', () => {
     assert.doesNotMatch(result.stderr + result.stdout, /abc|token|hunter2/)
   })
 
+  it('never prints a line of an unquoted PEM value', () => {
+    // Built from parts so the secret scanner doesn't take it for a real key.
+    const edge = (word) => `-----${word} PRIVATE KEY-----`
+    const dir = tree({
+      '.env': [
+        `KEY=${edge('BEGIN')}`,
+        'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7Us8cKj==',
+        'Proc-Type: 4,ENCRYPTED',
+        'Us8cKj=',
+        edge('END'),
+        'B=2',
+        '',
+      ].join('\n'),
+    })
+    const result = check(dir, [dir])
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /^\s*\.env:1 KEY$/m)
+    assert.match(result.stderr, /^\s*\.env:6 B$/m)
+    assert.doesNotMatch(result.stderr + result.stdout, /MIIE|Proc|Us8c/)
+  })
+
+  it('reports a padded base64 line by number, never by its text', () => {
+    const dir = tree({
+      '.env': 'CERT=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo\nYWJjZGVmZ2hpamts==\n',
+    })
+    const result = check(dir, [dir])
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /^\s*\.env:1 CERT$/m)
+    assert.match(result.stderr, /^\s*\.env:2 \(part of a value\)$/m)
+    assert.doesNotMatch(result.stderr + result.stdout, /QUJD|YWJj/)
+  })
+
+  it('fails with exit 2 when an env file is unreadable', () => {
+    const dir = tree({ '.env': 'A=secret\n' })
+    chmodSync(join(dir, '.env'), 0o000)
+    try {
+      const result = check(dir, [dir])
+      assert.equal(result.status, 2, result.stderr)
+      assert.match(result.stderr, /^env-check: cannot read \.env: EACCES$/m)
+      assert.doesNotMatch(result.stdout, /no \.env file holds a value/)
+    } finally {
+      chmodSync(join(dir, '.env'), 0o644)
+    }
+  })
+
   it('exits 2 with one line when the root is missing', () => {
     const result = check(scratch, [join(scratch, 'no-such-dir')])
     assert.equal(result.status, 2)
