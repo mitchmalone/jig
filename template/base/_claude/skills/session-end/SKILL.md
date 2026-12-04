@@ -62,11 +62,13 @@ Show the user the backlog changes, the new items, the learnings, any `docs/LEARN
 If there is a `docs/LEARNINGS.md` entry, add it and commit it to the branch first. Then Notion and learnings, and the handoff last:
 
 ```bash
-node scripts/session.mjs set <item-id> --status "<status>" [--pr <url>]
+node scripts/session.mjs set <item-id> --status "<status>" [--pr <url>] [--file <body.md> [--append]]
 node scripts/session.mjs raise "<title>" [--status Blocked] [--file <detail.md>]
 node scripts/session.mjs learn "<headline>" [--topic <word>] [--file <fix.md>]
 node scripts/session.mjs close --file local/session/close.md --state <state> [--pr <n>] [--blocked <kind>]
 ```
+
+`learn` and `close` print the Board thread id each post made, and `learn` records it in `local/session/session.json`. If one says the Board returned no id, read the channel back before posting again.
 
 `close` posts the handoff and then removes `local/session/`. It runs last because it destroys the reference the other commands were drafted from.
 

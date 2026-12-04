@@ -787,7 +787,147 @@ describe('set', () => {
   })
 
   it('says what set can change when given nothing', () => {
-    assert.throws(() => session(['set', ITEM], []), /--status, --pr$/)
+    assert.throws(() => session(['set', ITEM], []), /--status, --pr, --file$/)
+  })
+
+  describe('--file', () => {
+    const MARKDOWN = `pages/${ITEM}/markdown -X PATCH`
+    const BODY = `pages update ${ITEM}`
+    const bodyRoutes = (status = 'Ready') => [
+      [MARKDOWN, { object: 'page_markdown', id: ITEM }],
+      [BODY, {}],
+      ...live(status),
+    ]
+    const wrote = (match) => calls.some((call) => call.line.includes(match))
+    beforeEach(() => writeFileSync(join(root, 'body.md'), '- New body.\n'))
+
+    it('replaces the page body, converted the way raise converts it', () => {
+      session(['pull'])
+      calls = []
+      const { out } = session(['set', ITEM, '--file', 'body.md'], bodyRoutes())
+      const body = calls.find((call) => call.line.includes(BODY))
+      // One argument, so a body that starts with a dash is not read as a flag.
+      assert.ok(body.args.includes('--content=- New body.'))
+      assert.equal(wrote('-X PATCH'), false)
+      assert.match(out, /replaced the body of 7777.*with body\.md/i)
+      const written = JSON.parse(readLocal('session.json')).written
+      assert.deepEqual(written, [`set ${ITEM}: body replaced from body.md`])
+    })
+
+    it('appends to the page body with --append, leaving the rest', () => {
+      session(['pull'])
+      calls = []
+      const { out } = session(
+        ['set', ITEM, '--file', 'body.md', '--append'],
+        bodyRoutes(),
+      )
+      const append = calls.find((call) => call.line.includes(MARKDOWN))
+      assert.deepEqual(JSON.parse(append.args[append.args.indexOf('-d') + 1]), {
+        type: 'insert_content',
+        insert_content: { content: '- New body.', position: { type: 'end' } },
+      })
+      assert.equal(wrote(BODY), false)
+      assert.match(out, /appended body\.md to 7777/i)
+      const written = JSON.parse(readLocal('session.json')).written
+      assert.deepEqual(written, [`set ${ITEM}: body appended from body.md`])
+    })
+
+    it('changes the status and the body in one call', () => {
+      session(['pull'])
+      calls = []
+      session(
+        ['set', ITEM, '--status', 'Blocked', '--file', 'body.md'],
+        bodyRoutes('Todo'),
+      )
+      assert.ok(wrote(`pages/${ITEM} -X PATCH`))
+      assert.ok(wrote(BODY))
+      const written = JSON.parse(readLocal('session.json')).written
+      assert.deepEqual(written, [
+        `set ${ITEM}: Status=Blocked`,
+        `set ${ITEM}: body replaced from body.md`,
+      ])
+    })
+
+    it("counts as a change: an In Progress item another session holds is refused", () => {
+      for (const extra of [[], ['--append']]) {
+        calls = []
+        assert.throws(
+          () =>
+            session(
+              ['set', ITEM, '--file', 'body.md', ...extra],
+              bodyRoutes('In Progress'),
+            ),
+          /In Progress.*--force/s,
+        )
+        assert.equal(wrote(BODY) || wrote(MARKDOWN), false)
+      }
+    })
+
+    it('changes the body of an item this session holds, or when forced', () => {
+      session(['pull'])
+      session(['start', ITEM], live('Ready'))
+      calls = []
+      session(['set', ITEM, '--file', 'body.md'], bodyRoutes('In Progress'))
+      assert.ok(wrote(BODY))
+      // A body edit leaves the item In Progress: the claim stands.
+      const state = JSON.parse(readLocal('session.json'))
+      assert.deepEqual(state.claimed.map((claim) => claim.id), [ITEM])
+      session(['discard', '--force'], [])
+      calls = []
+      session(
+        ['set', ITEM, '--file', 'body.md', '--append', '--force'],
+        bodyRoutes('In Progress'),
+      )
+      assert.ok(wrote(MARKDOWN))
+    })
+
+    it('refuses --append without --file', () => {
+      assert.throws(
+        () => session(['set', ITEM, '--status', 'Ready', '--append'], []),
+        /--append needs --file/,
+      )
+      assert.equal(calls.length, 0)
+    })
+
+    it('refuses an empty file before writing anything', () => {
+      writeFileSync(join(root, 'empty.md'), '\n  \n')
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Ready', '--file', 'empty.md'],
+            bodyRoutes(),
+          ),
+        /empty\.md is empty/,
+      )
+      assert.equal(wrote('-X PATCH') || wrote(BODY), false)
+    })
+
+    it('refuses a file outside the repo before writing anything', () => {
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Ready', '--file', '../x.md'],
+            bodyRoutes(),
+          ),
+        /inside the repo/,
+      )
+      assert.equal(calls.length, 0)
+    })
+
+    it('records the status change when the body write then fails', () => {
+      session(['pull'])
+      calls = []
+      assert.throws(
+        () =>
+          session(
+            ['set', ITEM, '--status', 'Blocked', '--file', 'body.md'],
+            [[BODY, new Error('rate_limited')], ...live('Todo')],
+          ),
+        /did not take the page body/,
+      )
+      const written = JSON.parse(readLocal('session.json')).written
+      assert.deepEqual(written, [`set ${ITEM}: Status=Blocked`])
+    })
   })
 })
 
@@ -876,6 +1016,17 @@ describe('learn', () => {
     assert.match(post.line, /--scope acme/)
   })
 
+  it('says so, and records it, when the Board returned no thread id', () => {
+    session(['pull'])
+    const { out } = session(['learn', 'a headline'], [
+      ['board post', RAW('Vercel CLI 66.2.0\nposted\n')],
+    ])
+    assert.match(out, /no thread id.*before posting it again/s)
+    assert.deepEqual(JSON.parse(readLocal('session.json')).written, [
+      'learn (no id returned): a headline',
+    ])
+  })
+
   it('refuses a headline that would not fit an index line', () => {
     assert.throws(() => session(['learn', 'a\nb'], []), /one line/)
   })
@@ -908,6 +1059,22 @@ describe('close', () => {
     assert.match(post.line, /--label state=review/)
     assert.match(post.line, /--label pr=12/)
     assert.equal(existsSync(join(root, 'local', 'session')), false)
+  })
+
+  it('prints the thread id of the handoff it posted', () => {
+    const { out } = session(
+      ['close', '--file', 'local/session/close.md', '--state', 'paused'],
+      [['board post my-thing', { id: 'msg_h2_1' }]],
+    )
+    assert.match(out, /^Posted handoff msg_h2_1$/m)
+  })
+
+  it('says so when the Board returned no thread id for the handoff', () => {
+    const { out } = session(
+      ['close', '--file', 'local/session/close.md', '--state', 'paused'],
+      [['board post my-thing', RAW('posted')]],
+    )
+    assert.match(out, /no thread id.*read the channel back/s)
   })
 
   it('keeps the local reference when the post fails', () => {

@@ -8,7 +8,8 @@
 //
 //   node scripts/session.mjs pull
 //   node scripts/session.mjs start <item-id> [--force]
-//   node scripts/session.mjs set <item-id> [--status S] [--pr URL] [--force]
+//   node scripts/session.mjs set <item-id> [--status S] [--pr URL]
+//                                [--file body.md [--append]] [--force]
 //   node scripts/session.mjs raise "<title>" [--status S] [--file body.md]
 //   node scripts/session.mjs learn "<headline>" [--topic word] [--file body.md]
 //   node scripts/session.mjs close --file handoff.md --state <state> [--pr N] [--blocked kind]
@@ -76,7 +77,7 @@ const VALUE_FLAGS = [
   '--state',
   '--blocked',
 ]
-const SWITCHES = ['--force']
+const SWITCHES = ['--force', '--append']
 
 function parseArgs(argv) {
   const positional = []
@@ -311,12 +312,35 @@ function createStores(config, run) {
         ],
         { isWrite: true },
       ),
+    // Replaces the page body. It will not delete a child page or database.
     body(id, markdown) {
       try {
         // One argument: a body that starts with a dash must not read as a flag.
         run('ntn', ['pages', 'update', id, `--content=${markdown}`])
       } catch (error) {
         fail(`Notion did not take the page body (${reason(error)})`)
+      }
+    },
+    // Adds to the end of the page body, through the Markdown endpoint `body`
+    // writes with and at the same version, so the text converts the same way.
+    append(id, markdown) {
+      try {
+        notion(
+          [
+            `v1/pages/${id}/markdown`,
+            '-X',
+            'PATCH',
+            '-d',
+            JSON.stringify({
+              type: 'insert_content',
+              insert_content: { content: markdown, position: { type: 'end' } },
+            }),
+          ],
+          { isWrite: true },
+        )
+      } catch (error) {
+        if (!(error instanceof SessionError)) throw error
+        fail(`Notion did not take the page body (${error.message})`)
       }
     },
     // The channel's threads, and whether the channel exists yet.
@@ -741,41 +765,65 @@ function start({ dir, config, stores, log }, [rawId], flags) {
   return 0
 }
 
-function set({ dir, config, stores, log }, [rawId], flags) {
+function set({ root, dir, config, stores, log }, [rawId], flags) {
   const id = pageId(rawId, 'set')
   if (flags.status === 'In Progress')
     fail('In Progress is the lock: take it with `start`, which checks it first')
+  if (flags.append && !flags.file) fail('--append needs --file <body.md>')
   const changes = [
     flags.status && ['Status', oneOf(flags.status, STATUSES, 'status')],
     flags.pr && ['PR Link', flags.pr],
   ].filter(Boolean)
-  if (changes.length === 0) fail('set needs at least one of --status, --pr')
+  if (changes.length === 0 && !flags.file)
+    fail('set needs at least one of --status, --pr, --file')
+  // Read before any write: a bad file changes nothing.
+  const body = flags.file && readText(root, flags.file)
+  if (flags.file && !body)
+    fail(`${flags.file} is empty: nothing to write to the page body`)
   const item = stores.item(id)
   if (item.dataSource !== config.backlog.dataSource)
     fail(`"${item.name}" is not in this project's backlog`)
   // Changing an In Progress item releases the lock, so only the session that
-  // holds it does that without the owner of the backlog's word.
+  // holds it does that without the owner of the backlog's word. A body edit
+  // counts as a change: the holder may be rewriting that page.
   const ours = loadState(dir)?.claimed.some((claim) => claim.id === id)
   if (item.status === 'In Progress' && !ours && !flags.force)
     fail(
       `"${item.name}" is In Progress and this session does not hold it. Release it only on the owner of the backlog's word, with \`set --force\`; to take it over, use \`start --force\`.`,
     )
-  stores.update(
-    id,
-    Object.fromEntries(
-      changes.map(([name, value]) => [
-        name,
-        name === 'PR Link' ? { url: value } : select(value),
-      ]),
-    ),
-  )
-  const summary = changes.map(([name, value]) => `${name}=${value}`).join(', ')
-  // A status change takes the item out of In Progress, so the claim is over.
-  record(dir, `set ${id}: ${summary}`, (state) => {
-    if (flags.status)
-      state.claimed = state.claimed.filter((claim) => claim.id !== id)
-  })
-  log(`Updated ${id}: ${summary}.`)
+  if (changes.length > 0) {
+    stores.update(
+      id,
+      Object.fromEntries(
+        changes.map(([name, value]) => [
+          name,
+          name === 'PR Link' ? { url: value } : select(value),
+        ]),
+      ),
+    )
+    const summary = changes
+      .map(([name, value]) => `${name}=${value}`)
+      .join(', ')
+    // A status change takes the item out of In Progress, so the claim is over.
+    record(dir, `set ${id}: ${summary}`, (state) => {
+      if (flags.status)
+        state.claimed = state.claimed.filter((claim) => claim.id !== id)
+    })
+    log(`Updated ${id}: ${summary}.`)
+  }
+  // Recorded on its own, after the properties: if this write fails, the
+  // record still shows the one before it.
+  if (body) {
+    if (flags.append) stores.append(id, body)
+    else stores.body(id, body)
+    const how = flags.append ? 'appended' : 'replaced'
+    record(dir, `set ${id}: body ${how} from ${flags.file}`)
+    log(
+      flags.append
+        ? `Appended ${flags.file} to ${id}'s body.`
+        : `Replaced the body of ${id} with ${flags.file}.`,
+    )
+  }
   return 0
 }
 
@@ -811,8 +859,12 @@ function learn({ root, dir, stores, log }, [headline], flags) {
     ...(flags.topic && { topic: flags.topic }),
   })
   const id = postedId(posted)
-  record(dir, `learn ${id}: ${headline}`)
-  log(`Posted learning ${id}`.trim())
+  record(dir, `learn ${id || '(no id returned)'}: ${headline}`)
+  if (id) log(`Posted learning ${id}`)
+  else
+    log(
+      'Posted learning, but the Board returned no thread id: read the channel back before posting it again.',
+    )
   return 0
 }
 
@@ -847,7 +899,12 @@ function close({ root, dir, stores, log }, _positional, flags) {
   })
   // Only now: a failed post above has thrown and left the reference in place.
   rmSync(dir, { recursive: true, force: true })
-  log(`Posted handoff ${postedId(posted)}`.trim())
+  const id = postedId(posted)
+  if (id) log(`Posted handoff ${id}`)
+  else
+    log(
+      'Posted handoff, but the Board returned no thread id: read the channel back before posting it again.',
+    )
   log('Removed local/session/.')
   if (locked === undefined)
     log('Could not check whether claimed items are still In Progress.')
