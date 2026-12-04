@@ -12,7 +12,7 @@ node scripts/new-project.mjs --name my-thing \
   --layers ci,public
 ```
 
-Compose order: `base` → flavors → layers (later files win). The stamp ends with a git repo whose `verify` gate (typecheck + lint + format check + test) passes after install. The generator refuses to finish if any `{{PLACEHOLDER}}` survives substitution.
+Compose order: `base` → flavors → layers (later files win). The stamp ends with a git repo whose `verify` gate (env-check + typecheck + lint + format check + test) passes after install. The generator refuses to finish if any `{{PLACEHOLDER}}` survives substitution.
 
 - **Flavors** — `www-next` (static-first marketing site), `api-hono` (+ Zod contracts and db seed packages; with `web-vite`, deploys as one Vercel project via a root `vercel.json`), `web-vite` (product web app), `tui-bun` (Bun toolchain swap for compiled-binary CLIs/TUIs), `desktop-tauri` (Rust standards delta; scaffold the app from upstream), `desktop-swift` (native Apple app: pure SwiftPM packages + XcodeGen-described SwiftUI app, Swift Testing, swift-format).
 - **Layers** — `ci` (GitHub Actions running the same verify gate as the pre-push hook), `public` (LICENSE, CONTRIBUTING, issue templates, gitleaks as a lefthook fragment and its own CI workflow, tag-triggered release fan-out to generated satellite repos). `ci` does not apply to `desktop-swift`.
@@ -55,7 +55,7 @@ Domains:
 
 Everything else:
 
-- [ ] Read the jig's `docs/DECISIONS.md` entries newer than the stamp being replaced: the date in the header of the `docs/STANDARDS.md` that `--apply` overwrote (`git show HEAD:docs/STANDARDS.md | head -1`). Each rule they change is either followed or recorded as a deviation.
+- [ ] Read the jig's `docs/DECISIONS.md` entries added since the stamp being replaced. The header of the `docs/STANDARDS.md` that `--apply` overwrote names the jig commit (`git show HEAD:docs/STANDARDS.md | head -1`); in the jig, `git diff <commit> HEAD -- docs/DECISIONS.md` shows exactly those entries, whatever their dates. A header with a date and no commit: read every entry dated on or after it. Each rule they change is either followed or recorded as a deviation.
 
 ## Sessions
 
@@ -98,5 +98,5 @@ pnpm verify      # + stamp, install and verify the pnpm, Bun and Swift compositi
 
 - **Decide once, write it down.** Standing policies are recorded with their reasoning and not relitigated. Deferrals are recorded with the trigger that would revisit them.
 - **Each fact has one home.** Decisions ship with the code they constrain. Work items live in one backlog across every project; handoffs and learnings live on a board. A session starts and ends with a command, not with a paragraph the agent has to remember.
-- **One gate.** A single verify command (typecheck + lint + test) that the pre-push hook, CI, and the definition of done all reference.
+- **One gate.** A single verify command (env-check + typecheck + lint + test) that the pre-push hook, CI, and the definition of done all reference.
 - **Deviations are documented, never silent.** A project may diverge from the jig — in a file that says what diverged and why.
