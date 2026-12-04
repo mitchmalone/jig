@@ -2,6 +2,14 @@
 
 Append-only, newest first. Decision, context, reasoning. Decided once — don't relitigate.
 
+## 2026-12-05 — A re-stamp is followed by a secrets and domains checklist, in the jig's README
+
+Reconciling a project is `scripts/restamp.mjs --apply` (2026-11-27), then the checklist under "After `--apply`" in the jig's README, then `verify` and a commit, as one change. The checklist holds what a re-stamp cannot do because it lives outside the repo: the secrets rules (env-check passes, one folder per consumer, every synced folder has a recorded sync, no destination secret without an Infisical source, destination keys compared with their folders every time, since deletion protection leaves removed keys behind, prod values not copied from dev), the two domain questions (do the listed domains match the layout, does anything point at an `api.` host), and reading the jig's decisions newer than the date in the replaced `docs/STANDARDS.md` header. Each gap is fixed or recorded in `DEVIATIONS.md` with a reconvergence trigger.
+
+Context: the re-stamp already replaces the jig's files, so a by-hand procedure (stamp a scratch project, copy the files over) would only repeat it; the checklist is what it leaves. The audit found secrets or domain gaps in thirteen projects, and Mitch's way to close them is to ask each project to re-read the jig.
+
+Reasoning: the checklist lives in the jig, not in each project, because it is about getting from an old stamp to the current one; a project's copy would be the old version. Domains get questions rather than a script because the answers live in DNS and the Vercel dashboard, which nothing in a repo can see. A gap must end as a fix or a deviation, so "we'll get to it" is never a silent third state.
+
 ## 2026-12-05 — A re-stamp that changes the composition adds the new parts' files and names what the dropped parts left
 
 Decision: when `--flavors` or `--layers` differ from `.jig.json`, `scripts/restamp.mjs` also stamps the recorded composition from the same jig and compares the two file sets. A file only the new one has is created where the repo has nothing at that path, whatever its owner, but never into an app or package directory the repo already has. A file only the recorded one has is removed when jig-owned, under the usual refusals; anything else it left, and its `package.json` scripts and dependencies, is listed and never deleted. A recorded composition that can't be stamped stops the re-stamp; the fix is to edit `.jig.json` by hand. `--apply` refuses, `--force` or not, a write through a symlinked directory that leads outside the repo, and without `--force` one through a symlinked directory inside it.
@@ -39,6 +47,7 @@ The `public` layer ships `.github/workflows/gitleaks.yml` beside its lefthook fr
 ||||||| parent of 1563767 (feat(template): move to node 26 via a jig-owned .node-version)
 ||||||| parent of abf041f (feat(session): set --file replaces or appends an item body)
 ||||||| parent of cd76e2f (fix(restamp): add and drop files when the composition changes)
+||||||| parent of 812b481 (docs(readme): add the secrets and domains checklist after re-stamp)
 
 ## 2026-11-27 — Reconciliation is a re-stamp: `scripts/restamp.mjs`, file ownership in one list, the stamp recorded in `.jig.json`
 
